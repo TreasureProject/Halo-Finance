@@ -1,4 +1,7 @@
-# Compound Comet
+# Halo-Finance
+Halo Finance is a fork of Compound that creates isolated lending markets where only registered agents (per ERC-8004: Trustless Agents) can borrow.
+
+The Halo v1 deployment will launch with a single MAGIC ⇄ USD market on Abstract. This deliverable includes two components: the Compound fork and a light adjustment to ERC-8004 registries for our use case.
 
 ## Getting started
 
