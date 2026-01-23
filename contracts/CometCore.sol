@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: BUSL-1.1
-pragma solidity 0.8.15;
+pragma solidity ^0.8.20;
 
 import "./CometConfiguration.sol";
 import "./CometStorage.sol";
 import "./CometMath.sol";
 
 abstract contract CometCore is CometConfiguration, CometStorage, CometMath {
-    struct AssetInfo {
-        uint8 offset;
+    struct CollateralInfo {
         address asset;
         address priceFeed;
         uint64 scale;
@@ -18,11 +17,6 @@ abstract contract CometCore is CometConfiguration, CometStorage, CometMath {
     }
 
     /** Internal constants **/
-
-    /// @dev The max number of assets this contract is hardcoded to support
-    ///  Do not change this variable without updating all the fields throughout the contract,
-    //    including the size of UserBasic.assetsIn and corresponding integer conversions.
-    uint8 internal constant MAX_ASSETS = 15;
 
     /// @dev The max number of decimals base token can have
     ///  Note this cannot just be increased arbitrarily.
@@ -62,6 +56,8 @@ abstract contract CometCore is CometConfiguration, CometStorage, CometMath {
     /// @dev The reentrancy guard statuses
     uint256 internal constant REENTRANCY_GUARD_NOT_ENTERED = 0;
     uint256 internal constant REENTRANCY_GUARD_ENTERED = 1;
+    uint internal constant EARLY_USER_INCENTIVE_DURATION = 26 weeks;  // 6 months
+    uint internal constant MAX_EXPECTED_BASE_SUPPLY_PER_AGENT_IN_PCT = 0.01e18;  // 1e18 = 100%
 
     /**
      * @notice Determine if the manager has permission to act on behalf of the owner

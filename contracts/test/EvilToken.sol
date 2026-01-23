@@ -95,7 +95,6 @@ contract EvilToken is FaucetToken {
             );
         }  else if (reentryAttack.attackType == AttackType.BUY_COLLATERAL) {
             Comet(payable(msg.sender)).buyCollateral(
-                reentryAttack.asset,
                 0,
                 reentryAttack.amount,
                 reentryAttack.destination
