@@ -1,9 +1,26 @@
 [profile.default]
-src = 'contracts'
-out = 'forge/out'
+src = "contracts"
+out = "forge/out"
 libs = ['node_modules', 'forge/lib']
-test = 'forge/test'
-cache_path  = 'forge/cache'
+test = "forge/test"
+cache_path  = "forge/cache"
+
+viaIR = true
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 20_000
+
+
+[fmt]
+line_length = 100
+number_underscore = "thousands"
+sort_imports = true
+tab_width = 4
+
+remappings = [
+    "forge-std/=forge/lib/forge-std/src/",
+    "@openzeppelin/contracts/=node_modules/@openzeppelin/contracts/"
+]
 
 # disable for CI (used for debugging liquidity issues)
 no_match_test = "test.*SwapVia"

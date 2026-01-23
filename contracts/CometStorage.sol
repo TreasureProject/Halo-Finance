@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
-pragma solidity 0.8.15;
+pragma solidity ^0.8.20;
 
 /**
  * @title Compound's Comet Storage Interface
@@ -21,22 +21,12 @@ contract CometStorage {
         uint8 pauseFlags;
     }
 
-    struct TotalsCollateral {
-        uint128 totalSupplyAsset;
-        uint128 _reserved;
-    }
-
-    struct UserBasic {
-        int104 principal;
-        uint64 baseTrackingIndex;
-        uint64 baseTrackingAccrued;
-        uint16 assetsIn;
-        uint8 _reserved;
-    }
-
-    struct UserCollateral {
-        uint128 balance;
-        uint128 _reserved;
+    // Tracks agent's base asset position and rewards
+    struct AgentBasic {
+        int104 principal;   // Agent's net position in the base asset. Positive if supplied, Negative if borrowed, Zero when no position.
+        uint64 baseTrackingIndex;   // Snapshot of the tracking index when agent last interacted. Used to calculate pending COMP rewards.
+        uint64 baseTrackingAccrued; // Accumulated but not-claimed-yet COMP rewards. Tracks COMP rewards that have been calculated but not withdrawn yet.
+        uint8 _reserved;    // Reserved for future use.
     }
 
     struct LiquidatorPoints {
@@ -46,18 +36,25 @@ contract CometStorage {
         uint32 _reserved;
     }
 
-    /// @dev Aggregate variables tracked for the entire market
-    uint64 internal baseSupplyIndex;
-    uint64 internal baseBorrowIndex;
-    uint64 internal trackingSupplyIndex;
-    uint64 internal trackingBorrowIndex;
-    uint104 internal totalSupplyBase;
-    uint104 internal totalBorrowBase;
-    uint40 internal lastAccrualTime;
-    uint8 internal pauseFlags;
+    struct AgentRepScore {
+        uint score;
+        uint scoreMultiplier;
+        uint baseSupplyOrBorrowRatio;
+        uint lastScoreUpdatedAt;
+    }
 
-    /// @notice Aggregate variables tracked for each collateral asset
-    mapping(address => TotalsCollateral) public totalsCollateral;
+    /// @dev Aggregate variables tracked for the entire market
+    uint64 internal baseSupplyIndex;    // Accumulated interest index for suppliers of the base asset. Used to calculate how much a user's supply balance has grown. Increases over time as interest accrues to suppliers.
+    uint64 internal baseBorrowIndex;    // Accumulated interest index for borrowers of the base asset. Used to calculate how much a user's borrow balance has grown. Increases over time as interest accrues from borrowers. 
+    uint64 internal trackingSupplyIndex;    // Tracks rewards/COMP distribution for suppliers. Used to calculate COMP rewards earned by suppliers.
+    uint64 internal trackingBorrowIndex;    // Tracks rewards/COMP distribution for borrowers. Used to calculate COMP rewards earned by borrowers. 
+    uint104 internal totalSupplyBase;   // Total amount of base asset supplied to the protocol by all users. 
+    uint104 internal totalBorrowBase;   // Total amount of base asset borrowed from the protocol by all users. 
+    uint40 internal lastAccrualTime;    // Timestamp when interest was last accrued. Used to calculate time-based interest accrual. 
+    uint8 internal pauseFlags;  // Bit flags representing different paused states (supply, borrow, transfer, etc). Emergency mechanism to pause protocol operations. 
+
+    // Total amount of the collateral asset supplied to the protocol by all users.
+    uint256 public totalCollateralSupply;
 
     /// @notice Mapping of users to accounts which may be permitted to manage the user account
     mapping(address => mapping(address => bool)) public isAllowed;
@@ -65,11 +62,14 @@ contract CometStorage {
     /// @notice The next expected nonce for an address, for validating authorizations via signature
     mapping(address => uint) public userNonce;
 
-    /// @notice Mapping of users to base principal and other basic data
-    mapping(address => UserBasic) public userBasic;
+    /// @notice Mapping of agents to base principal and other basic data
+    mapping(address => AgentBasic) public agentBasic;
 
-    /// @notice Mapping of users to collateral data per collateral asset
-    mapping(address => mapping(address => UserCollateral)) public userCollateral;
+    // Total amount of the collateral asset supplied to the protocol. Used for calculating collateral factors and utilization.
+    mapping(address => uint128) public agentCollateralSupply;
+
+    // tracking agent's reputation score based on their lending/borrowing activities.
+    mapping(address => AgentRepScore) internal agentsReputationScores;
 
     /// @notice Mapping of magic liquidator points
     mapping(address => LiquidatorPoints) public liquidatorPoints;

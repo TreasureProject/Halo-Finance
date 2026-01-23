@@ -1,7 +1,366 @@
-# Halo-Finance
-Halo Finance is a fork of Compound that creates isolated lending markets where only registered agents (per ERC-8004: Trustless Agents) can borrow.
+# Halo Finance Market Protocol Documentation
+Halo Finance is a fork of Compound V3 that creates isolated lending markets where only registered agents (per ERC-8004: Trustless Agents) can borrow.
+
+## Overview 
+Halo Finance V1 is a decentralized money market protocol forked from Compound V3, featuring a single-collateral lending system with a unique agent reputation scoring mechanism. The protocol enables users to supply base assets (typically stablecoins) and borrow against collateral assets (like MAGIC), with built-in mechanisms like liquidation, reward distribution, protocol fee, discount on fee based on agent's reputation score etc. 
 
 The Halo v1 deployment will launch with a single MAGIC ⇄ USD market on Abstract. This deliverable includes two components: the Compound fork and a light adjustment to ERC-8004 registries for our use case.
+
+## Usage Flow
+1. Supplying Assets:
+```solidity
+// Supply base token
+comet.supply(baseToken, amount);
+
+// Supply collateral
+comet.supply(collateralAsset, collateralAmount);
+```
+2. Agent Registration
+```solidity
+agentId = agentRegistry.registerFor(to, tokenUri);
+```
+3. Borrowing
+```solidity
+// First supply collateral
+comet.supply(collateralAsset, collateralAmount);
+
+// Then borrow base token
+comet.withdraw(baseToken, borrowAmount, agentId);
+```
+4. Repaying Debt
+```solidity
+// Repay full debt
+comet.supply(baseToken, type(uint256).max);
+
+// Repay specific amount
+comet.supply(baseToken, repayAmount);
+```
+5. Liquidating Position
+```solidity
+// liquidate borrower's position
+comet.absorb(liquidator, accounts);
+```
+6. Withdrawing base token with rewards
+```solidity
+comet.withdraw(baseToken, withdrawAmount, 0);
+```
+7. Withdrawing collateral
+```solidity
+comet.withdraw(collateralAsset, collateralAmount, 0);
+```
+8. Checking Borrow Position's Health
+```solidity
+// Check if position is healthy
+bool healthy = comet.isBorrowCollateralized(agentAddress);
+
+// Check if position can be liquidated
+bool liquidatable = comet.isLiquidatable(agentAddress);
+```
+9. Checking agent's total debt(initial borrow balance + interest).
+```solidity
+uint totalDebt = comet.borrowBalanceOf(agentAddress);
+```
+10. Checking agent's total debt to pay(initial borrow balance + interest + protocolFee - discount).
+```solidity
+uint totalDebtToPay = comet.debtAfterProtocolFeeAndDiscount(agentAddress);
+```
+11. Checking agent's total base token supply(initial supply + rewards)
+```solidity
+comet.balanceOf(agentAddress);
+```
+
+## Architecture
+
+### Key Features
+1. Agent Reputation System
+- 0 - 1 scoring based reputation system to incentivise good actors.
+- Tracks agents behavior and provides fee discounts based on reputation.
+- Agents with good reputation scores get discounts(up-to 100%) on protocol fees.
+- Dynamic scoring based on utilization rates and position size.
+- Rewards long-term, responsible market participants.
+
+2. Single-Collateral Market
+- Supports only one base token (e.g., USDC) to lend/borrow.
+- Supports only one collateral token (e.g., MAGIC) to borrow against.
+- Simplified risk management compared to multi-collateral systems.
+
+3. Protocol Fees with Discounts
+- Charged on borrowing activities.
+- Discounts applied based on reputation score.
+- Fees accrue to protocol reserves.
+
+4. Interest Rate Model
+- Kinked interest rate curves for both supply and borrow.
+- Utilization-based rates that increase above optimal thresholds.
+- Separate parameters for lenders(e.g. `supplyKink`) and borrowers(e.g. `borrowKink`).
+
+### Core Contracts
+- `Comet` - Main implementation contract to deploy money market. 
+- `CometFactory` - Factory contract to deploy new money markets by the contract owner only. 
+- `IdentityRegistry` - Identity registry contract to register borrowing agents.
+
+### Core Components
+#### Configuration:
+```solidity
+struct Configuration {
+    address governor;           // Multi-sig governance
+    address pauseGuardian;      // Emergency pauser
+    address identityRegistry;   // Agent registry
+    address baseToken;          // Borrowable asset (e.g., USDC)
+    address baseTokenPriceFeed; // Price oracle
+    address extensionDelegate;  // Upgrade delegate
+    
+    // Interest Rate Parameters
+    uint64 supplyKink;
+    uint64 supplyPerYearInterestRateSlopeLow;
+    uint64 supplyPerYearInterestRateSlopeHigh;
+    uint64 supplyPerYearInterestRateBase;
+    
+    uint64 borrowKink;
+    uint64 borrowPerYearInterestRateSlopeLow;
+    uint64 borrowPerYearInterestRateSlopeHigh;
+    uint64 borrowPerYearInterestRateBase;
+    
+    // Collateral Parameters
+    uint64 storeFrontPriceFactor;
+    
+    // Reward Parameters
+    uint64 trackingIndexScale;
+    uint64 baseTrackingSupplySpeed;
+    uint64 baseTrackingBorrowSpeed;
+    uint104 baseMinForRewards;
+    
+    // Fee Configuration
+    uint64 protocolFee;
+    uint64 maxDiscount;
+    address protocolFeeRecipient;
+    
+    // Risk Parameters
+    uint104 baseBorrowMin;
+    uint104 targetReserves;
+    
+    // Collateral Configuration
+    CollateralConfig collateralConfig;
+}
+```
+
+#### Agent Positions:
+```solidity
+struct AgentBasic {
+    int104 principal;           // Net base position (+supplied, -borrowed)
+    uint64 baseTrackingIndex;   // Reward snapshot index
+    uint64 baseTrackingAccrued; // Unclaimed rewards
+    uint8 _reserved;
+}
+
+// Single base token balance(+supplied, -borrowed) per agent and other basic data
+mapping(address => AgentBasic) public agentBasic;
+
+// Single collateral balance per agent
+mapping(address => uint128) public agentCollateralSupply;
+```
+
+#### Reputation System:
+```solidity
+struct AgentRepScore {
+    uint score;                 // Accumulated reputation points
+    uint scoreMultiplier;       // Current multiplier (based on utilization)
+    uint baseSupplyOrBorrowRatio; // Position size relative to expected maximum
+    uint lastScoreUpdatedAt;    // Last update timestamp
+}
+
+// Tracking agent's reputation score based on their lending/borrowing activities.
+mapping(address => AgentRepScore) internal agentsReputationScores;
+```
+
+### Key Mechanisms
+1. Supply & Borrow
+- Base Asset Operations:
+  - Supply: Deposit base token to earn interest.
+  - Borrow: Take out loans against collateral.
+  - Withdraw: Remove base token from supply.
+- Collateral Operations:
+  - Supply Collateral: Deposit collateral to enable borrowing.
+  - Withdraw Collateral: Remove collateral (if position remains healthy).
+
+2. Interest/Rewards Accrual
+- Base Indices:
+  - `baseSupplyIndex`: Tracks accumulated interest for suppliers.
+  - `baseBorrowIndex`: Tracks accumulated interest for borrowers.
+  - Updates continuously based on utilization rate.
+- Reward Indices: 
+  - `trackingSupplyIndex`: Tracks reward distribution for suppliers.
+  - `trackingBorrowIndex`: Tracks reward distribution for borrowers.
+  - Updates based on reward speeds and eligible balances.
+
+3. Interest Rate Models
+- Supply Rates:
+```solidity
+if utilization ≤ supplyKink:
+    rate = supplyPerSecondInterestRateBase + 
+           (supplyPerSecondInterestRateSlopeLow × utilization)
+else:
+    rate = supplyPerSecondInterestRateBase + 
+           (supplyPerSecondInterestRateSlopeLow × supplyKink) +
+           (supplyPerSecondInterestRateSlopeHigh × (utilization - supplyKink))
+```
+- Borrow Rates:
+```solidity
+if utilization ≤ borrowKink:
+    rate = borrowPerSecondInterestRateBase + 
+           (borrowPerSecondInterestRateSlopeLow × utilization)
+else:
+    rate = borrowPerSecondInterestRateBase + 
+           (borrowPerSecondInterestRateSlopeLow × borrowKink) +
+           (borrowPerSecondInterestRateSlopeHigh × (utilization - borrowKink))
+```
+
+4. Reputation Scoring
+- Score Calculation:
+```solidity
+repScore = (baseSupplyOrBorrowRatio × scoreMultiplier × elapsedTime) / SECONDS_PER_YEAR;
+```
+- Multiplier Logic:
+  - For Lenders: Increases with utilization up to kink, then accelerates.
+  - For Borrowers: Increases with utilization up to kink, then accelerates.
+  - Scoring: up-to 1x multiplier at optimal utilization, up-to 2x at 100%, up-to 3x at 100%.
+
+5. Protocol Fees
+- Fee Calculation:
+```solidity
+totalFee = (debt × protocolFeeInPct) / FACTOR_SCALE;
+discount = (totalFee × reputationScore × maxDiscountInPct) / FACTOR_SCALE²;
+finalFee = totalFee - discount;
+```
+
+<!-- Early User Incentives
+Enhanced rewards for early adopters (first 26 weeks)
+Encourages protocol bootstrapping -->
+
+6. Liquidations
+- Conditions for Liquidation:
+  - Agent's borrow position exceeds liquidation collateral factor.
+  - Protocol absorbs underwater positions.
+  - Liquidators can buy collateral at a discount.
+- Absorption Process:
+  - Protocol takes over agent's collateral.
+  - Debt is added to protocol reserves.
+  - Liquidators earn points for participating. 
+
+### Important Functions
+- Agent Operations:
+  - `supply()` / `supplyTo()` / `supplyFrom()` - Supply assets
+  - `withdraw()` / `withdrawTo()` / `withdrawFrom()` - Withdraw assets
+  - `transfer()` / `transferFrom()` - Transfer base token
+  - `transferAsset()` / `transferAssetFrom()` - Transfer collateral
+- Protocol Management:
+  - `pause()` - Pause specific operations
+  - `withdrawReserves()` - Withdraw protocol reserves (governor only)
+  - `approveThis()` - Grant token approvals (governor only)
+- Liquidation:
+  - `absorb()` - Liquidate underwater accounts
+  - `buyCollateral()` - Purchase collateral from protocol
+- Queries (Read-Only)
+  - `balanceOf()` - Get agent's inital base token supply + rewards
+  - `borrowBalanceOf()` - Get agent's inital borrow balance + interest 
+  - `isBorrowCollateralized()` - Check if agent's borrow position is healthy
+  - `isLiquidatable()` - Check if agent's borrow position can be liquidated
+  - `getUtilization()` - Get current market utilization
+  - `getAgentReputationScore()` - Get agent's reputation score
+
+<!-- ### Important Function Details
+``
+- Permission: 
+- Description: 
+- Parameters: 
+  - 
+  - 
+  - 
+  - 
+  - 
+- Requirements: 
+  - 
+  - 
+  - 
+  - 
+  - 
+- Emits: 
+- Important Notes:
+  - 
+  - 
+  -  -->
+
+
+### Safety/Security Features
+- Collateral Factors:
+  - Borrow Collateral Factor: Maximum borrow against collateral (e.g., 80%, expressed in `0.8e18`)
+  - Liquidate Collateral Factor: Threshold for liquidation (e.g., 90%, expressed in `0.9e18`)
+  - Liquidation Factor: Discount applied during liquidations (e.g., 93%, expressed in `0.93e18`) 
+- Protocol Limits:
+  - `baseBorrowMin`: Minimum borrow amount (to prevent micro-borrows)
+  - `baseMinForRewards`: Minimum balance to earn rewards
+  - `targetReserves`: Target protocol reserves
+  - `supplyCap`: Maximum collateral supply 
+- Reentrancy Protection
+  - Non-reentrant modifier on all state-changing functions.
+  - Prevents recursive calls during execution.
+
+- Pause Mechanism
+  - Governor or pause guardian can pause specific operations:
+    - Supply
+    - Transfer
+    - Withdraw
+    - Absorb (liquidations)
+    - Buy collateral
+
+- Access Control
+  - Governor: Administrative rights (withdraw reserves, approve managers).
+  - Pause Guardian: Emergency pausing rights.
+  - Identity Registry: Manages agent registration and permissions.
+
+- Input Validation
+  - Safe math operations to prevent overflows.
+  - Boundary checks on all user inputs.
+  - Price feed sanity checks.
+
+## Security Considerations
+1. Economic Security
+- Utilization rates affect interest rates
+- Protocol fees must balance incentives
+- Reputation system should align with protocol health
+
+2. Oracle Security
+- Relies on external price feeds
+- Price feed manipulation could affect liquidations
+- Use decentralized, resilient oracle solutions(e.g. chanlink)
+
+3. Collateral Risk
+- Single collateral system concentrates risk
+- Collateral token volatility affects system health
+- Regular monitoring of collateral quality required
+
+4. Governance Risks
+- Governor controls critical functions
+- Timelocks and multi-sig recommended for production
+- Emergency pause guardian provides safety
+
+## Halo V1 Main Contracts
+
+**[Comet.sol](https://github.com/TreasureProject/Halo-Finance/blob/main/contracts/ERC-8004/IdentityRegistry.sol)** - Contract that inherits `CometMainInterface.sol` and is the implementation for most of Comet's core functionalities. 
+
+**[Comet.sol](https://github.com/TreasureProject/Halo-Finance/blob/main/contracts/Comet.sol)** - Contract that inherits `CometMainInterface.sol` and is the implementation for most of Comet's core functionalities. 
+
+**[CometFactory.sol](https://github.com/compound-finance/comet/blob/main/contracts/CometFactory.sol)** - Contract that inherits `CometConfiguration.sol` and `Ownable2Step.sol` and is used to deploy new versions of `Comet.sol`. This contract will mainly be called by the Configurator during the governance upgrade process.
+
+**[CometMainInterface.sol](https://github.com/compound-finance/comet/blob/main/contracts/CometMainInterface.sol)** - Abstract contract that inherits `CometCore.sol` and contains all the functions and events for `Comet.sol`.
+
+**[CometCore.sol](https://github.com/compound-finance/comet/blob/main/contracts/CometCore.sol)** - Abstract contract that inherits `CometStorage.sol`, `CometConfiguration.sol`, and `CometMath.sol`. This contracts contains functions and constants that are shared between `Comet.sol` and `CometExt.sol`.
+
+**[CometStorage.sol](https://github.com/compound-finance/comet/blob/main/contracts/CometStorage.sol)** - Contract that defines the storage variables used for the Comet protocol.
+
+**[CometConfiguration.sol](https://github.com/compound-finance/comet/blob/main/contracts/CometConfiguration.sol)** - Contract that defines the configuration structs passed into the constructors for `Comet.sol` and `CometExt.sol`.
+
+**[CometMath.sol](https://github.com/compound-finance/comet/blob/main/contracts/CometMath.sol)** - Contract that defines math functions that are used throughout the Comet codebase.
 
 ## Getting started
 
@@ -30,81 +389,6 @@ ETH_PK=<eth-key>             # takes precedence over MNEMONIC
 MNEMONIC=<mnemonic>
 ```
 
-## Git hooks
-
-The repo's Git hooks are defined the `.githooks/` directory.
-
-You can enable them by running:
-
-```
-# requires git version 2.9 or greater
-git config core.hooksPath .githooks
-```
-
-You can skip pre-commit checks with the `-n` flag:
-
-```
-git commit -n -m "commit without running pre-commit hook"
-```
-
-## Multi-chain support
-
-Currently, Avalanche mainnet and testnet (fuji) are supported. This means that deployment scripts, scenarios, and spider all work for Avalanche.
-
-To use this project with other chains, the block explorer API key for your target chain must be set in .env (e.g. `SNOWTRACE_KEY` for Avalanche).
-
-An example deployment command looks like:
-
-`yarn hardhat deploy --network fuji --deployment usdc`
-
-## Comet protocol contracts
-
-**[Comet.sol](https://github.com/compound-finance/comet/blob/main/contracts/Comet.sol)** - Contract that inherits `CometMainInterface.sol` and is the implementation for most of Comet's core functionalities. A small set of functions that do not fit within this contract are implemented in `CometExt.sol` instead, which Comet `DELEGATECALL`s to for unrecognized function signatures.
-
-**[CometExt.sol](https://github.com/compound-finance/comet/blob/main/contracts/CometExt.sol)** - Contract that inherits `CometExtInterface.sol` and is the implementation for extra functions that do not fit within `Comet.sol`, such as `approve`.
-
-**[CometInterface.sol](https://github.com/compound-finance/comet/blob/main/contracts/CometInterface.sol)** - Abstract contract that inherits `CometMainInterface.sol` and `CometExtInterface.sol`. This interface contains all the functions and events for `Comet.sol` and `CometExt.sol` and is ERC-20 compatible.
-
-**[CometMainInterface.sol](https://github.com/compound-finance/comet/blob/main/contracts/CometMainInterface.sol)** - Abstract contract that inherits `CometCore.sol` and contains all the functions and events for `Comet.sol`.
-
-**[CometExtInterface.sol](https://github.com/compound-finance/comet/blob/main/contracts/CometExtInterface.sol)** - Abstract contract that inherits `CometCore.sol` and contains all the functions and events for `CometExt.sol`.
-
-**[CometCore.sol](https://github.com/compound-finance/comet/blob/main/contracts/CometCore.sol)** - Abstract contract that inherits `CometStorage.sol`, `CometConfiguration.sol`, and `CometMath.sol`. This contracts contains functions and constants that are shared between `Comet.sol` and `CometExt.sol`.
-
-**[CometStorage.sol](https://github.com/compound-finance/comet/blob/main/contracts/CometStorage.sol)** - Contract that defines the storage variables used for the Comet protocol.
-
-**[CometConfiguration.sol](https://github.com/compound-finance/comet/blob/main/contracts/CometConfiguration.sol)** - Contract that defines the configuration structs passed into the constructors for `Comet.sol` and `CometExt.sol`.
-
-**[CometMath.sol](https://github.com/compound-finance/comet/blob/main/contracts/CometMath.sol)** - Contract that defines math functions that are used throughout the Comet codebase.
-
-**[CometFactory.sol](https://github.com/compound-finance/comet/blob/main/contracts/CometFactory.sol)** - Contract that inherits `CometConfiguration.sol` and is used to deploy new versions of `Comet.sol`. This contract will mainly be called by the Configurator during the governance upgrade process.
-
-## Configurator contracts
-
-**[Configurator.sol](https://github.com/compound-finance/comet/blob/main/contracts/Configurator.sol)** - Contract that inherits `ConfiguratorStorage.sol`. This contract manages Comet's configurations and deploys new implementations of Comet.
-
-**[ConfiguratorStorage.sol](https://github.com/compound-finance/comet/blob/main/contracts/ConfiguratorStorage.sol)** - Contract that inherits `CometConfiguration.sol` and defines the storage variables for `Configurator.sol`.
-
-## Supplementary contracts
-
-**[Bulker.sol](https://github.com/compound-finance/comet/blob/main/contracts/Bulker.sol)** - Contract that allows multiple Comet functions to be called in a single transaction.
-
-**[CometRewards.sol](https://github.com/compound-finance/comet/blob/main/contracts/CometRewards.sol)** - Contract that allows Comet users to claim rewards based on their protocol participation.
-
-## Vendor contracts
-
-Third-party contracts (e.g. OZ proxies) live under `contracts/vendor`.
-
-There are currently two Comet-related contracts that extend directly from the vendor contracts. The contracts are:
-
-**[ConfiguratorProxy.sol](https://github.com/compound-finance/comet/blob/main/contracts/ConfiguratorProxy.sol)** - This contract inherits OZ's `TransparentUpgradeableProxy.sol`. We override the `_beforeFallback` function so that the proxy's admin can directly call the implementation. We only need this feature for the Configurator's proxy.
-
-**[CometProxyAdmin.sol](https://github.com/compound-finance/comet/blob/main/contracts/CometProxyAdmin.sol)** - This contract inherits OZ's `ProxyAdmin.sol`. We created a new function called `deployAndUpgradeTo`, which calls `Configurator.deploy(0xCometProxy)` and upgrades Comet proxy's implementation to this newly deployed Comet contract. This function is needed so we can pass the address of the new Comet to the `Proxy.upgrade()` call in one transaction.
-
-## Usage
-
-Look at the scripts section inside `package.json` to find all commands.
-
 ### Build contracts
 
 Compiles contracts.
@@ -122,7 +406,7 @@ yarn lint-contracts:fix // will attempt to automatically fix errors
 
 Solhint configuration is saved in `.solhint.json`.
 
-### Run tests
+<!-- ### Run tests
 
 Runs all tests in the `test` directory.
 
@@ -142,136 +426,35 @@ Set up the following env variables:
 
 - `REPORT_GAS=true`
 - `COINMARKETCAP_API_KEY=your_coinmarket_api_key`
-  optional, only if you want to see cost in USD
+  optional, only if you want to see cost in USD -->
 
-### Run forge tests
+## Run forge tests
 
-Experimental support for `foundry` has been added, so assuming `forge` is installed:
+### Running All Test Suites
+ - `source .env` 
+ - `forge test --contracts forge/test --rpc-url http://127.0.0.1:8545 -vvv` 
 
-```
-forge test
-```
+### Running Test Suites Separately
+ - `source .env` 
+ - `forge test --contracts forge/test --rpc-url http://127.0.0.1:8545 -vvv --mc IdentityRegistryTest`
+ - `forge test --contracts forge/test --rpc-url http://127.0.0.1:8545 -vvv --mc BaseTokenSupplyTest`
+ - `forge test --contracts forge/test --rpc-url http://127.0.0.1:8545 -vvv --mc CollateralSupplyTest`
+ - `forge test --contracts forge/test --rpc-url http://127.0.0.1:8545 -vvv --mc BaseTokenBorrowTest`
+ - `forge test --contracts forge/test --rpc-url http://127.0.0.1:8545 -vvv --mc BaseTokenRepayTest`
+ - `forge test --contracts forge/test --rpc-url http://127.0.0.1:8545 -vvv --mc BaseTokenWithdrawTest`
+ - `forge test --contracts forge/test --rpc-url http://127.0.0.1:8545 -vvv --mc CollateralWithdrawTest`
+ - `forge test --contracts forge/test --rpc-url http://127.0.0.1:8545 -vvv --mc CollateralLiquidationTest`
+ - `forge test --contracts forge/test --rpc-url http://127.0.0.1:8545 -vvv --mc SupplyAffectsRepScoreTest`
+ - `forge test --contracts forge/test --rpc-url http://127.0.0.1:8545 -vvv --mc BorrowAffectsRepConfigsTest`
+ - `forge test --contracts forge/test --rpc-url http://127.0.0.1:8545 -vvv --mc RepayAppliesDiscountTest`
+ - `forge test --contracts forge/test --rpc-url http://127.0.0.1:8545 -vvv --mc LiquidationResetsRepScoreTest`
 
-See the [GitHub workflow](.github/workflows/run-forge-tests.yaml) for an example.
 
+## Deploy contracts
+ - `source .env`
+ - `forge script script/DeployClankerPresaleScript.s.sol:DeployClankerPresaleScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv`
 
-### Deploy contracts
-
-Deploys contracts to a specified chain using a deployment script.
-
-`yarn hardhat deploy --network mainnet --deployment usdc`
-
-### Spider
-
-Spider is a tool for programmatically fetching all protocol-related contracts from a desired network. Contracts are pulled in starting from the root set of contracts defined in `roots.json`. Then, it discovers and pulls in the web of related contracts (relations defined in `relations.json`), recursively iterating over new contracts until there are no more contracts left to discover. With spider, we can generate the comprehensive list of relevant contracts for each deployment directly from the blockchain without having to manually maintain all the addresses.
-
-Once run locally, the spider task will generate a list of all the relevant contracts for a specific deployment in a file called `aliases.json`.
-
-> Note: Spider relies on the Etherscan API to pull in contract-related info such as ABIs.
-
-#### Run spider task
-
-> Note: Make sure $ETHERSCAN_KEY is set as an env variable.
-
-`npx hardhat spider --network mainnet --deployment usdc`
-
-#### Delete spider artifacts
-
-You can delete all spider artifacts using the `--clean` flag:
-
-`npx hardhat spider --clean`
-
-#### Spider configs
-
-The spider script uses configuration from two files to start its crawl:
-
-- `roots.json`
-- `relations.json`
-
-Both these contracts are committed to the repo under `deployments/<network>/<deployment>/<file>.json`. The `roots.json` config contains the address of the root contract for spider to start crawling from. The `relations.json` config defines all the different relationships and rules that spider will follow when crawling. The following section will go over in detail the set of rules defined in `relations.json`.
-
-#### Defining relations
-
-Currently, these are the 3 types of rules in `relations.json` that can be defined for a contract:
-
-1. **Alias** - A rule to derive the key that is assigned to this contract in `pointers.json`. If this rule is not provided, the contract name will be used as the alias instead. This rule has two special characters: `@` and `+`. `@` followed by a function name is used to read a value from that contract's function. `+` is used as a delimiter. Example: `@symbol+Delegator` will equate to `cDaiDelegator` for `cDai`'s delegator contract.
-2. **Relations** - The names of the contract's functions to call to fetch dependent contracts.
-3. **Implementation** - The name of the contract's function to call to grab its implementation address. This should only be defined for proxy contracts.
-
-### Scenarios
-
-Scenarios are high-level property and ad-hoc tests for the Comet protocol. To run and check scenarios:
-
-`npx hardhat scenario`
-
-For more information, see [SCENARIO.md](./SCENARIO.md).
-
-### Migrations
-
-Migrations are used to make proposals to governance, for changes to the live protocol.
-A migration script has two parts: `prepare` and `enact`.
-The prepare step can perform necessary preparation of artifacts for the enact step, which is where the proposal gets made.
-
-Migrations integrate with scenarios, so that changes are automatically tested against the entire scenario suite, with and without the proposal.
-In fact, all combinations of open migrations are checked against the protocol, to ensure safety against any execution order by governance.
-The same script that is used for testing can then be executed for real through the GitHub UI.
-
-Once a proposal that's been made through a pull request has been executed by governance, the pull request should be merged into the `main` branch.
-The PR should include any necessary tests, which will remain in the repository.
-The migration script itself can be deleted in a separate commit, after the PR has been merged and recorded on the `main` branch, for good hygiene.
-It's important to remove migrations once they've been executed, to avoid exploding the cost of running scenarios beyond what's necessary for testing.
-
-For more information, seee [MIGRATIONS.md](./MIGRATIONS.md).
-
-### Deploying to testnets
-
-Each deployment of Comet should have an associated directory inside of `deployments` in the repository.
-Deployments are stored per network, for instance `deployments/mainnet/usdc/`.
-
-To start a new deployment, create the directory with a `deploy.ts` script and a `configuration.json` file (both probably copied initially from another deployment).
-When copying files from other directories, `migrations` may safely be ignored, as they are meant only for migrating the state of an existing deployment, not starting fresh deployments.
-New deployments and changes to them are also hypothetically tested with scenarios, like migrations are.
-These simulations are extremely useful for testing deployments before actually creating them.
-
-#### Deploy Workflow
-
-1. Create the deployment script and configuration file, and test locally
-2. Open a PR containing the new deployment directory files
-3. Trigger the `deploy-market` workflow action through the GitHub UI
-4. Inspect the new `roots.json` which the workflow automatically commited to your PR
-5. Start using the new protocol deployment and/or create further migrations to modify it
-
-##### Deploy Script Gotchas and Tips
-
-- If the deploy script is for a new market on a chain with an existing market, make sure to call 'setFactory(address,address)' in the initialization migration script.
-(TODO: Scenarios will fail prior to running the migration script because the factory will not be set during deployment, will need to figure out a better way)
-
-##### Verifying Deployments
-
-Source code verification is a relatively important part of deployments currently.
-The 'spider' tool we use to crawl relevant addresses from the root addresses by default relies on pulling verified contract ABIs.
-Verification happens normally as part of the deploy command-line task (the same command triggered by the `deploy-market` workflow).
-Since deployments are idempotent by default, the deploy command can also be used to *just* verify the existing contracts (an explicit way to do this is via the `--no-deploy` flag).
-When all contracts are already deployed, the only actions performed will be to verify the contracts remaining in the verification cache.
-The script *always* attempts to verify the Comet implementation contract, since this is deployed via a factory and the status is relatively unknown to it.
-
-The `--simulate` flag can be used when running deploy to check what the effect of running a deploy would actually be, including verification.
-This can also be used together with `--overwrite`, to produce the verification artifacts locally, which can then be used to run full verification for real.
-
-#### Other considerations
-
-Make sure that the deploying address has a sufficient amount of the chain's
-native asset (i.e. 2 ETH for Sepolia, 2 AVAX for Fuji)
-
-### Clone Multisig
-
-The `clone-multisig` script can be used to clone the multisig and its configuration from an existing deployment, e.g.:
-
-```bash
-DST_NETWORK=optimism npx hardhat run scripts/clone-multisig.ts
-```
-
-### Liquidation Bot
+<!-- ### Liquidation Bot
 
 This repo includes a contract (Liquidator.sol) that will absorb an underwater
 position, purchase the absorbed collateral, and then attempt to sell it on
@@ -285,4 +468,7 @@ contract (or you can deploy a new instance of it yourself):
 Initiating transactions this way via the public mempool will
 [almost certainly get frontrun](https://youtu.be/UZ-NNd6yjFM), but you might be
 able to use [flashbots](https://docs.flashbots.net/) to mask your transactions
-from frontrunners.
+from frontrunners. -->
+
+## License
+MIT License
