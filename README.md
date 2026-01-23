@@ -375,18 +375,23 @@ variables is to create a `.env` in the root directory of this repo.
 Required env variables:
 
 ```
-ETHERSCAN_KEY=<key>
-INFURA_KEY=<key>
-```
+RPC_MAINNET=
+RPC_ARBITRUM=
+RPC_BASE=
+RPC_SEPOLIA=
 
-Optional env variables:
+PRIVATE_KEY=
+RPC_URL=
+ETHERSCAN_API_KEY=
 
-```
-SNOWTRACE_KEY=<key>
-COINMARKETCAP_API_KEY=<key>
-REPORT_GAS=true
-ETH_PK=<eth-key>             # takes precedence over MNEMONIC
-MNEMONIC=<mnemonic>
+BASE_TOKEN=""
+COLLATERAL=""
+IDENTITY_REGISTRY=""
+BASE_PRICE_FEED=""
+COLLATERAL_PRICE_FEED=""
+GOVERNOR_ADDRESS=""
+PAUSE_GUARDIAN_ADDRESS=""
+PROTOCOL_FEE_RECIPIENT=""
 ```
 
 ### Build contracts
