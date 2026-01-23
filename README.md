@@ -456,8 +456,10 @@ Set up the following env variables:
 
 
 ## Deploy contracts
- - `source .env`
- - `forge script script/DeployClankerPresaleScript.s.sol:DeployClankerPresaleScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv`
+- `source .env`
+- `forge script script/DeployIdentityRegistryScript.s.sol:DeployIdentityRegistryScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv`
+- `forge script script/DeployCometScript.s.sol:DeployCometScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv`
+- `forge script script/DeployCometFactoryScript.s.sol:DeployCometFactoryScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv`
 
 <!-- ### Liquidation Bot
 
