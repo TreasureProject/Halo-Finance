@@ -10,21 +10,19 @@ import "../contracts/CometConfiguration.sol";
 /*
 * @bash cmds: 
     - source .env
-    - forge script script/DeployCometFactoryScript.s.sol:DeployCometFactoryScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv
+    - forge script script/DeployCometFactoryScript.s.sol:DeployCometFactoryScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv --aws
 */
 
 contract DeployCometFactoryScript is Script {
 
     function run() external {
-        uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
-        address deployer = vm.addr(deployerPrivateKey);
+        vm.startBroadcast();
+        address deployer = vm.envAddress("DEPLOYER_ADDRESS");
 
         console2.log("=== COMET FACTORY CONTRACT DEPLOYMENT STARTED ===");
         console2.log("Deployer:", deployer);
         console2.log("Chain ID:", block.chainid);
         console2.log("");
-
-        vm.startBroadcast(deployerPrivateKey);
 
         // Deploy Comet Factory Contract
         CometFactory factory = new CometFactory(deployer);
