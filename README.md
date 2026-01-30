@@ -2,7 +2,7 @@
 Halo Finance is a fork of Compound V3 that creates isolated lending markets where only registered agents (per ERC-8004: Trustless Agents) can borrow.
 
 ## Overview 
-Halo Finance V1 is a decentralized money market protocol forked from Compound V3, featuring a single-collateral lending system with a unique agent reputation scoring mechanism. The protocol enables users to supply base assets (typically stablecoins) and borrow against collateral assets (like MAGIC), with built-in mechanisms like liquidation, reward distribution, protocol fee, discount on fee based on agent's reputation score etc. 
+Halo Finance V1 is a decentralized, monolithic, efficient  money market protocol forked from Compound V3, featuring a single-collateral lending system with a unique agent reputation scoring mechanism. The protocol enables users to supply base assets (typically stablecoins) and borrow against collateral assets (like MAGIC), with built-in mechanisms like liquidation, reward distribution, protocol fee, discount on fee based on agent's reputation score etc. 
 
 The Halo v1 deployment will launch with a single MAGIC ⇄ USD market on Abstract. This deliverable includes two components: the Compound fork and a light adjustment to ERC-8004 registries for our use case.
 
@@ -95,8 +95,8 @@ comet.balanceOf(agentAddress);
 - Separate parameters for lenders(e.g. `supplyKink`) and borrowers(e.g. `borrowKink`).
 
 ### Core Contracts
-- `Comet` - Main implementation contract to deploy money market. 
-- `CometFactory` - Factory contract to deploy new money markets by the contract owner only. 
+- `Comet` - Main Money Market Contract. 
+- `CometFactory` - Money Market Deployment Factory Contract. 
 - `IdentityRegistry` - Identity registry contract to register borrowing agents.
 
 ### Core Components
@@ -248,47 +248,541 @@ Encourages protocol bootstrapping -->
   - Liquidators earn points for participating. 
 
 ### Important Functions
-- Agent Operations:
-  - `supply()` / `supplyTo()` / `supplyFrom()` - Supply assets
-  - `withdraw()` / `withdrawTo()` / `withdrawFrom()` - Withdraw assets
-  - `transfer()` / `transferFrom()` - Transfer base token
-  - `transferAsset()` / `transferAssetFrom()` - Transfer collateral
 - Protocol Management:
   - `pause()` - Pause specific operations
   - `withdrawReserves()` - Withdraw protocol reserves (governor only)
   - `approveThis()` - Grant token approvals (governor only)
+  - `updateProtocolFeeRecipient()` - Updates the address that receives protocol fees (governor only).
+  - `collectProtocolFee()` - Transfers accumulated protocol fees to the fee recipient (governor only).
+- Agent Operations:
+  - `supply()` / `supplyTo()` / `supplyFrom()` - Supply/Repay assets
+  - `withdraw()` / `withdrawTo()` / `withdrawFrom()` - Withdraw/Borrow assets
+  - `approve()` / `allow()` / `allowBySig()` - Allow/disallow a spender to withdraw, or transfer on sender's behalf.
+  - `transfer()` / `transferFrom()` - Transfer base token
+  - `transferAsset()` / `transferAssetFrom()` - Transfer collateral
+  - `accrueAccount()` - Accrue interest and rewards for an agent
+  - `accrueAgentRepScore()` - Accrue reputation score for an agent
 - Liquidation:
   - `absorb()` - Liquidate underwater accounts
   - `buyCollateral()` - Purchase collateral from protocol
 - Queries (Read-Only)
-  - `balanceOf()` - Get agent's inital base token supply + rewards
-  - `borrowBalanceOf()` - Get agent's inital borrow balance + interest 
-  - `isBorrowCollateralized()` - Check if agent's borrow position is healthy
-  - `isLiquidatable()` - Check if agent's borrow position can be liquidated
-  - `getUtilization()` - Get current market utilization
-  - `getAgentReputationScore()` - Get agent's reputation score
+  - `totalSupply()` - Get the total number of base tokens in circulation.
+  - `totalBorrow()` - Get the total amount of debt.
+  - `balanceOf()` - Get agent's inital base token supply + accruedInterest
+  - `borrowBalanceOf()` - Get agent's inital borrow balance + accruedInterest 
+  - `debtAfterProtocolFeeAndDiscount(address _agent)` - Query agent's total repay amount of base token including protocol fee after reputation-based discount, if debt is positive (0 if negative).
+  - `debtAfterProtocolFeeAndDiscount(uint _debt, address _agent)` - Query agent's partial repay amount of base token for a specific debt amount including protocol fee after reputation-based discount.
+  - `calculateRepScoreMultiplier()` - Calculates agent reputation score multiplier at current utilization rate.
+  - `getAgentReputationScore()` - Get agent's accrued reputation score.
+  - `getAgentReputationConfig()` - Get agent's current reputation score config.
+  - `getUtilization()` - Get base token current market utilization.
+  - `getSupplyRate()` - Get the per second supply rate at current `utilization`.
+  - `getBorrowRate()` - Get the per second borrow rate at current `utilization`.
+  - `isBorrowCollateralized()` - Check whether an agent has enough collateral to borrow.
+  - `isLiquidatable()` - Check whether an agent's position is undercollateralized and can be liquidated.
+  - `baseTrackingAccrued()` - Query the total accrued base rewards for an agent.
+  - `getAccruedInterestIndices()` - Get accrued interest indices for base token supply and borrows.
+  - `getReserves()` - Calculates the total amount of protocol reserves of the base token.
+  - `getCollateralReserves()` - Gets the total balance of protocol collateral reserve for a collateral.
+  - `collateralBalanceOf()` - Query the current collateral balance of an agent.
+  - `getCollateralInfo()` - Get complete collateral configuration information.
+  - `totalsBasic()` - Aggregate variables tracked for the entire market.
+  - `getPrice()` - Get the current price from a feed.
+  - `quoteCollateral()` - Get the quote for the collateral asset in exchange for an amount of base asset.
+  - `allowance()` - Get the current allowance from `owner` for `spender`
 
-<!-- ### Important Function Details
-``
-- Permission: 
-- Description: 
+### Function Details
+#### State Mutating Functions (Public):
+`pause(bool supplyPaused, bool transferPaused, bool withdrawPaused, bool absorbPaused, bool buyPaused)`
+- Description: Pauses/unpauses specific protocol functions for emergency control.
+- Permission: Governor or Pause Guardian only
 - Parameters: 
-  - 
-  - 
-  - 
-  - 
-  - 
+  - Boolean flags for each function type to pause/unpause
+- Emits: `PauseAction(bool supplyPaused, bool transferPaused, bool withdrawPaused, bool absorbPaused, bool buyPaused)`
+- Returns: None
+
+`withdrawReserves(address to, uint amount)`
+- Description: Withdraws base token reserves from the protocol.
+- Permission: Governor only
+- Parameters: 
+  - `to`: an address of the receiver of withdrawn reserves.
+  - `amount`: the amount of reserves to be withdrawn from the protocol.
 - Requirements: 
-  - 
-  - 
-  - 
-  - 
-  - 
+  - Reserves must be sufficient
+  - Amount must be ≤ available reserves
+- Emits: `WithdrawReserves(address indexed to, uint amount)`
+- Returns: None
+
+`approveThis(address manager, address asset, uint amount)`
+- Description: Sets ERC20 allowance for a manager to handle protocol assets.
+- Permission: Governor only
+- Parameters: 
+  - `asset`: The asset that the manager will gain approval of
+  - `manager`: The account which will be allowed or disallowed
+  - `amount`: The amount of an asset to approve
+- Requirements: For USDT, if there is non-zero prior allowance, it must be reset to 0 first before setting a new value in proposal.
+- Returns: None
+
+`updateProtocolFeeRecipient(address _newRecipient)`
+- Description: Updates the address that receives protocol fees.
+- Permission: Governor only
+- Parameters: 
+  - `_newRecipient`: New fee recipient address
+- Requirements: New recipient cannot be zero address
+- Emits: `ProtocolFeeRecipientUpdated(address oldRecipient, address newRecipient)`
+- Returns: None
+
+`collectProtocolFee()`
+- Description: Transfers accumulated protocol fees to the fee recipient address.
+- Permission: Governor only
+- Requirements: Accumulated protocol fee must be > 0
+- Emits: `ProtocolFeeCollected(uint amount)`
+- Returns: None
+
+`initializeStorage()`
+- Description: Initializes storage variables, can be called from constructor or proxy.
+- Permission: Anyone
+- Requirements: Storage must not already be initialized.
+- Returns: None
+
+`supply(address asset, uint amount)`
+- Description: Supply/Repay assets (base token or collateral asset) to the protocol.
+- Permission: Anyone
+- Parameters: 
+  - `asset`: Token address (base token or collateral)
+  - `amount`: Amount to supply/repay (uint256.max to repay all debt)
+- Requirements: 
+  - Supply not paused
+  - Must be base token or collateral asset
+  - pass `type(uint256).max` to repay all debt
 - Emits: 
-- Important Notes:
-  - 
-  - 
-  -  -->
+  - `Supply(address indexed from, address indexed dst, uint amount)`
+  - `Transfer(address indexed from, address indexed to, uint amount)` (if base token supplied)
+  - `SupplyCollateral(address indexed from, address indexed dst, uint amount)` (if collateral supplied)
+- Returns: None
+
+`supplyTo(address dst, address asset, uint amount)`
+- Description: Supply/Repay assets (base token or collateral asset) to a specific address `dst`.
+- Permission: Anyone
+- Parameters: 
+  - `dst`: The address which will hold the balance
+  - Other parameters same as `supply()`.
+- Requirements: Same as `supply()`.
+- Emits: events same as `supply()`.
+- Returns: None
+
+`supplyFrom(address from, address dst, address asset, uint amount)`
+- Description: Supply/Repay assets (base token or collateral asset) from `from` to `dst` (with permission).
+- Permission: Operator permission.
+- Parameters: 
+  - `from`: The address from which the asset will be transferred
+  - `dst`: The address which will hold the balance
+  - Other parameters same as `supply()`.
+- Requirements: 
+  - Operator must have permission from `from`.
+  - Other requirements same as `supply()`.
+- Emits: events same as `supply()`.
+- Returns: None
+
+`withdraw(address asset, uint amount, uint agentId)`
+- Description: Withdraw/Borrow assets (base token or collateral asset) from the protocol.
+- Permission: Anyone can withdraw their liquidity, only registered agents can borrow.
+- Parameters: 
+  - `asset`: The asset to withdraw
+  - `amount`: Amount to withdraw (uint256.max for all)
+  - `agentId`: Registered agent ID for borrowing
+- Requirements: 
+  - Withdraw not paused
+  - Must be base token or collateral asset
+  - pass `type(uint256).max` to withdraw all accrued base balance
+  - For borrowing: agent must be registered, borrow ≥ minimum, account must be collateralized
+- Emits: 
+  - `Withdraw(address indexed src, address indexed to, uint amount)`
+  - `WithdrawCollateral(address indexed src, address indexed to, address indexed asset, uint amount)` (if collateral withdrawn)
+  - `Transfer(address indexed from, address indexed to, uint amount)` (if base token withdrawn)
+- Returns: None
+
+`withdrawTo(address to, address asset, uint amount, uint agentId)`
+- Description: Withdraw/Borrow assets (base token or collateral asset ) to a specific address.
+- Permission: Same as `withdraw()`.
+- Parameters: 
+  - `to`: The recipient address
+  - Other parameters same as `withdraw()`.
+- Requirements: Same as `withdraw()`.
+- Emits: events same as `withdraw()`.
+- Returns: None 
+
+`withdrawFrom(address src, address to, address asset, uint amount, uint agentId)`
+- Description: Withdraw/Borrow assets (base token or collateral asset) from `src` to `to` (with permission).
+- Permission: Operator permission.
+- Parameters: 
+  - `src`: The source address
+  - `to`: The recipient address
+  - Other parameters same as `withdraw()`.
+- Requirements: 
+  - Operator must have permission from the `src`.
+  - Other requirements same as `withdraw()`.
+- Emits: events same as `withdraw()`.
+- Returns: None
+
+`accrueAccount(address _agent)`
+- Description: Accrue interest and rewards for an agent.
+- Permission: Anyone
+- Parameters: 
+  - `_agent`: Agent address whose interest and rewards is being accrued
+- Returns: None
+
+`accrueAgentRepScore(address _agent)`
+- Description: Accrue reputation score for an agent.
+- Permission: Anyone
+- Parameters: 
+  - `_agent`: Agent address whose reputation score is being accrued
+- Returns: None
+
+`approve(address spender, uint256 amount) → (bool)`
+- Description: ERC20-compatible approve function with binary allowance model. Approve or disallow `spender` to transfer on sender's behalf.
+- Permission: Caller must be the token owner (msg.sender is owner)
+- Parameters: 
+  - `spender`: The address to grant/revoke permission
+  - `amount`: Either `type(uint256).max` (to allow) or 0 (to disallow)
+- notice: 
+  - this binary approval is unlike most other ERC20 tokens
+  - this grants full approval for spender to manage *all* the owner's assets
+  - `amount == type(uint256).max`: Grants full permission
+  - `amount == 0`: Revokes all permission
+  - Any other amount: Reverts with `BadAmount()`
+- Emits: `Approval(address indexed owner, address indexed spender, uint256 amount)`
+- Returns: Whether or not the approval change succeeded
+
+`allow(address manager, bool isAllowed_)`
+- Description: Allow or disallow another address to withdraw, or transfer from the sender.
+- Permission: Caller must be the token owner (msg.sender is owner)
+- Parameters: Anyone can call with a valid signature.
+  - `manager`: The address to grant/revoke permission
+  - `isAllowed_`: Whether to allow or disallow. `true` to allow, `false` to disallow
+- notice: Consider using `approve()` for ERC20 compatibility
+- Emits: `Approval(address indexed owner, address indexed spender, uint256 amount)`
+- Returns: None
+
+`allowBySig(address owner, address manager, bool isAllowed_, uint256 nonce, uint256 expiry, uint8 v, bytes32 r, bytes32 s)`
+- Description: Sets authorization status via EIP-712 signature (meta-transaction) for a manager from a signatory.
+- Permission: Anyone can call with a valid signature.
+- Parameters: 
+  - `owner`: The address that signed the signature
+  - `manager`: The address to authorize (or rescind authorization from)
+  - `isAllowed_`: Whether to authorize or rescind authorization from manager
+  - `nonce`: The next expected nonce value for the signatory
+  - `expiry`: Expiration time for the signature
+  - `v`: The recovery byte(27 or 28) of the signature
+  - `r`: Half of the ECDSA signature pair
+  - `s` Half of the ECDSA signature pair
+- Requirements: 
+  - Checks `s < MAX_VALID_ECDSA_S`
+  - Checks `v == 27 || v == 28`
+  - Checks `signatory != address(0)`
+  - Verifies `owner == signatory`
+  - Checks `nonce == userNonce[signatory]`
+  - Checks `block.timestamp < expiry`
+- Emits: `Approval(address indexed owner, address indexed spender, uint256 amount)`
+- Returns: None
+
+`transfer(address dst, uint amount) → (bool)`
+- Description: ERC20-like transfer of base token.
+- Permission: Anyone
+- Parameters: 
+  - `dst`: The recipient address
+  - `amount`: The amount to transfer
+- Requirements: 
+  - Transfer not paused
+  - Source ≠ destination
+  - pass `type(uint256).max` to transfer all accrued base balance
+  - If creating debt: borrow ≥ minimum, account must be collateralized
+- Emits: `Transfer(address indexed from, address indexed to, uint amount)`
+- Returns: `true`
+
+`transferFrom(address src, address dst, uint amount) → (bool)`
+- Description: ERC20-like transfer of base token from `src` to `dst` (with permission).
+- Permission: Operator permission.
+- Parameters: 
+  - `src`: The source address
+  - Other parameters same as `transfer()`.
+- Requirements: 
+  - Operator must have permission from `src`.
+  - Other requirements same as `transfer()`.
+- Emits: `Transfer(address indexed from, address indexed to, uint amount)`
+- Returns: `true`
+
+`transferAsset(address dst, address asset, uint amount)`
+- Description: ERC20-like transfer of collateral asset.
+- Permission: Anyone
+- Parameters: 
+  - `dst`: The recipient address
+  - `asset`: The collateral asset to transfer
+  - `amount`: The amount to transfer
+- Requirements: 
+  - Transfer not paused
+  - Must be collateral asset
+  - Source account must remain collateralized
+- Emits: `TransferCollateral(address indexed from, address indexed to, address indexed asset, uint amount)`
+- Returns: None
+
+`transferAssetFrom(address src, address dst, address asset, uint amount)`
+- Description: ERC20-like transfer of collateral asset from `src` to `dst` (with permission).
+- Permission: Operator permission.
+- Parameters: 
+  - src The source address
+  - Other parameters same as `transferAsset()`.
+- Requirements: 
+  - Operator must have permission from `src`.
+  - Other requirements same as `transferAsset()`.
+- Emits: `TransferCollateral(address indexed from, address indexed to, address indexed asset, uint amount)`
+- Returns: None
+
+`buyCollateral(uint minAmount, uint baseAmount, address recipient)`
+- Description: Purchase collateral from protocol at a discount during liquidation using base tokens, increasing protocol reserves.
+- Permission: Anyone 
+- Parameters: 
+  - `minAmount`: The minimum amount of collateral tokens that should be received by the buyer (slippage protection)
+  - `baseAmount`: The amount of base tokens used to buy the collateral
+  - `recipient`: The collateral recipient address
+- Requirements: 
+  - Buy not paused
+  - Reserves must be below `targetReserves`
+  - Collateral amount ≥ minAmount (slippage protection)
+  - Sufficient collateral reserves
+- Emits: `BuyCollateral(address indexed buyer, address indexed asset, uint baseAmount, uint collateralAmount)`
+- Returns: None
+
+`absorb(address absorber, address[] calldata accounts)`
+- Description: Absorb a list of underwater accounts onto the protocol balance sheet, transferring collateral/debt to protocol.
+- Permission: 
+- Parameters: 
+  - `absorber`: The liquidator address (receives incentives)
+  - `accounts`: The list of underwater accounts to absorb
+- Requirements: 
+  - Absorb not paused
+  - Each account must be liquidatable
+- Emits: 
+  - `AbsorbCollateral(address indexed absorber, address indexed borrower, address indexed asset, uint collateralAbsorbed, uint usdValue)`
+  - `AbsorbDebt(address indexed absorber, address indexed borrower, uint basePaidOut, uint usdValue)`
+  - `Transfer(address indexed from, address indexed to, uint amount)` (if principal remains)
+- Returns: None
+
+`CometFactory::deployNewMarket(Configuration calldata _config) → (address market)`
+- Permission: Factory owner only (anyone if contract ownership is renounced). 
+- Description: Deploys a new Comet money market instance. 
+- Parameters: 
+  - `config`: Complete market configuration
+- Emits: `NewMarketCreated(address base, address collateral, address market)`
+- Returns: Address of newly deployed Comet contract.
+
+#### Read-Only Functions (Public)
+`totalSupply() → (uint)`
+- Description: Get the total number of base tokens in circulation.
+- Notice: 
+  - uses updated interest indices to calculate total protocol supply
+  - `totalProtocolSupply = totalSupplyBase + accruedInterest;`
+- Returns: Total base tokens supplied to protocol (with accrued interest)
+
+`totalBorrow() → (uint)`
+- Description: Get the total amount of debt.
+- Notice: 
+  - uses updated interest indices to calculate total protocol debt
+  - `totalProtocolBorrow = totalBorrowBase + accruedInterest;`
+- Returns: Total base tokens borrowed from protocol (with accrued interest)
+
+`balanceOf(address _agent) → (uint)`
+- Description: Query the current positive base balance of an agent(i.e. total base token supplied by agent), 0 if negative.
+- Parameters: 
+  - `_agent`: The agent whose base balance to query
+- Notice: 
+  - uses updated interest indices to calculate total agent supply
+  - `totalAgentSupply = totalPrincipalSupplied + accruedInterest;`
+- Returns: The present day base balance magnitude of the agent, if positive (0 if negative).
+
+`borrowBalanceOf(address _agent) → (uint)`
+- Description: Query the current negative base balance of an agent(i.e. total base token borrowed by agent), 0 if positive.
+- Parameters: 
+  - `_agent`: The agent whose base balance to query
+- Notice: 
+  - uses updated interest indices to calculate total agent debt
+  - `totalAgentBorrow = totalPrincipalBorrowed + accruedInterest;`
+- Returns: The present day base balance magnitude of the agent, if negative (0 if positive).
+
+`debtAfterProtocolFeeAndDiscount(address _agent) → (uint)`
+- Description: Query agent's total repay amount of base token including protocol fee after reputation-based discount, if debt is positive (0 if negative).
+- Parameters: 
+  - `_agent`: The agent whose repay debt balance to query
+- Notice: 
+  - uses updated interest indices to calculate total agent debt
+  - includes protocol fee to calculate total debt repay amount
+  - applies discount based on agent's reputation score to reduce total debt repay amount
+  - `totalAgentDebtToRepay = totalPrincipalBorrowed + accruedInterest + protocolFee - discount;`
+- Returns: The present day base balance magnitude of the agent + protocol fee - discount, if debt is positive (0 if negative).
+
+`debtAfterProtocolFeeAndDiscount(uint _debt, address _agent) → (uint)`
+- Description: Query agent's partial repay amount of base token for a specific debt amount including protocol fee after reputation-based discount.
+- Parameters: 
+  - `_debt`: A specific debt amount which will be used to calculate total repay amount
+  - `_agent`: The agent whose repay amount to query
+- Notice: 
+  - assumes agent's `_debt` was already calculated using updated interest indices
+  - includes protocol fee to calculate total repay amount
+  - applies discount based on agent's reputation score to reduce total repay amount
+  - `totalAgentDebtToRepay = debtWithAccruedInterest + protocolFee - discount;`
+- Returns: The present day base balance magnitude of the agent + protocol fee - discount.
+
+`calculateRepScoreMultiplier(bool _isLender) → (uint scoreMultiplier)`
+- Description: Calculates agent reputation score multiplier based on utilization current utilization rate and position type.
+- Parameters: 
+  - `_isLender`: Whether the agent is a lender or a borrower.
+- Notice: 
+  - scoreMultiplier is 1x when utilization rate is 0
+  - scoreMultiplier is up-to 1x when utilization rate <= optimal utilization rate
+  - scoreMultiplier is up-to 3x when utilization rate > optimal utilization rate
+- Returns: Agent's reputation score multiplier based on utilization current utilization rate and position type.
+
+`getAgentReputationScore(address _agent) → (uint score, uint scoreLastUpdatedAt)`
+- Description: Get agent's accrued reputation score.
+- Parameters: 
+  - `_agent`: The agent whose reputation score to query
+- Returns: Agent's accrued reputation score & last accrual time.
+
+`getAgentReputationConfig(address _agent) → (uint scoreMultiplier, uint baseSupplyOrBorrowRatio)`
+- Description: Get agent's current reputation score config.
+- Parameters: 
+  - `_agent`: The agent whose reputation score config to query
+- Returns: Agent's reputation score multiplier and base token supply ratio or borrow ratio.
+
+`getUtilization() → (uint)`
+- Description: Get base token utilization rate
+- Notice: 
+  - does not accrue interest first
+  - returns 0 if total base token supply == 0
+  - utilization rate scaling factor: `1e18`
+  - `utilizationRate = totalBorrowed * FACTOR_SCALE / totalSupplied;`
+  - multiplied by `FACTOR_SCALE` to maintain a common precision
+- Returns: The utilization rate of the base asset
+
+`getSupplyRate(uint _utilization) → (uint64)`
+- Description: Get the per second supply rate at current `utilization`
+- Parameters: 
+  - `_utilization`: The utilization to check the supply rate for
+- Notice: 
+  - does not accrue interest first
+- Returns: The per second supply rate at current utilization.
+
+`getBorrowRate(uint _utilization) → (uint64)`
+- Description: Get the per second borrow rate at current `utilization`
+- Parameters: 
+  - `_utilization`: The utilization to check the borrow rate for
+- Notice: 
+  - does not accrue interest first
+- Returns: The per second borrow rate at current utilization.
+
+`isBorrowCollateralized(address _agent) → (bool)`
+- Description: Check whether an agent has enough collateral to borrow.
+- Parameters: 
+  - `_agent`: The agent address to check
+- Returns: Whether the agent has sufficient collateral to borrow.
+
+`isLiquidatable(address _agent) → (bool)`
+- Description: Check whether an agent's position is undercollateralized and can be liquidated.
+- Parameters: 
+  - `_agent`: The agent address to check
+- Returns: Whether an agent's position is undercollateralized and can be liquidated.
+
+`baseTrackingAccrued(address _agent) → (uint64)`
+- Description: Query the total accrued base rewards for an agent.
+- Parameters: 
+  - `_agent`: The agent to query
+- Notice: 
+  - Rewards are tracked but not automatically claimed
+  - Users must claim rewards
+- Returns: The accrued rewards, scaled by `BASE_ACCRUAL_SCALE`
+
+`getAccruedInterestIndices() → (uint64, uint64)`
+- Description: Get accrued interest indices for base token supply and borrows.
+- Returns: Accrued baseSupplyIndex and baseBorrowIndex.
+
+`getReserves() → (int)`
+- Description: Calculates the total amount of protocol reserves of the base token.
+- Returns: The total amount of protocol reserves of the base token.
+
+`getCollateralReserves() → (uint)`
+- Description: Gets the total balance of protocol collateral reserve for a collateral.
+- Notice: Reverts if collateral reserve is somehow negative, which should not be possible
+- Returns: Available collateral in protocol reserves
+
+`collateralBalanceOf(address _agent) → (uint128)`
+- Description: Query the current collateral balance of an agent.
+- Parameters: 
+  - `_agent`: The agent whose collateral balance to query
+- Returns: The collateral balance of the agent
+
+`getPrice(address _priceFeed) → (uint)`
+- Description: Get the current price from a feed.
+- Parameters: 
+  - `_priceFeed`: The address of a price feed
+- Notice: price is scaled by `PRICE_SCALE`
+- Returns: The USD price of the asset.
+
+`quoteCollateral(uint baseAmount) → (uint)`
+- Description: Get the quote for the collateral asset in exchange for an amount of base asset.
+- Parameters: 
+  - `baseAmount`: The amount of the base asset to get the quote for
+- Returns: Collateral amount received for given base tokens.
+
+`getCollateralInfo() → (CollateralInfo memory)`
+- Description: Get complete collateral configuration information.
+- Returns: The collateral config object.
+
+`totalsBasic() → (TotalsBasic memory)`
+- Description: Get aggregated variables tracked for the entire market.
+- Notice: Used for protocol analytics, dashboard data display and Interest rate calculations
+- Returns: TotalsBasic struct
+
+`allowance(address owner, address spender) → (uint)`
+- Description: Get the current allowance from `owner` for `spender`.
+- Parameters: 
+  - `owner`: The address of the account which owns the tokens to be spent
+  - `spender`: The address of the account which may transfer tokens
+- Notice: 
+  - Compatible with ERC20 interfaces expecting allowance() function
+  - Returns max uint for full permission, not a specific amount
+- Returns: Either `type(uint256).max` (spender is allowed) or 0 (spender is disallowed)
+
+`isSupplyPaused()/isTransferPaused()/isWithdrawPaused()/isAbsorbPaused()/isBuyPaused() → (bool)`
+- Description: Check whether or not a specific action is paused.
+- Returns: Whether or not a specific action is paused.
+
+`baseAccrualScale() → (uint64)`
+- Description: Get the base accrual scale constant used for reward calculations.
+- Notice: 
+  - This is a pure function that returns a constant value
+  - Used to scale base reward accrual calculations
+- Returns: The base accrual scale value.
+
+`baseIndexScale() → (uint64)`
+- Description: Get the base index scale constant.
+- Notice: 
+  - Used for scaling base supply/borrow indices
+  - Typically a large number (e.g., `1e15`)
+- Returns: The base index scale value.
+
+`factorScale() → (uint64)`
+- Description: Get the factor scale constant used for protocol factors.
+- Notice: 
+  - Used for scaling collateral factors, borrow factors, etc.
+  - Typically a large number (e.g., `1e18`)
+- Returns: The factor scale value.
+
+`priceScale() → (uint64)`
+- Description: Get the price scale constant.
+- Notice: 
+  - Used for scaling asset prices
+  - Typically `1e8` (like Chainlink oracles)
+- Returns: The price scale value.
 
 
 ### Safety/Security Features

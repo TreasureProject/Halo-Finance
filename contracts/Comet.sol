@@ -1,20 +1,41 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.20;
 
+import "@openzeppelin/contracts/utils/Context.sol";
+
 import "./Errors.sol";
 import "./interfaces/CometMainInterface.sol";
 import "./interfaces/IERC20NonStandard.sol";
 import "./interfaces/IPriceFeed.sol";
 import "./ERC-8004/interfaces/IIdentityRegistry.sol";
 
-import "forge-std/console.sol";
-
 /**
  * @title Compound's Comet Contract
  * @notice An efficient monolithic money market protocol
  * @author Compound
  */
-contract Comet is CometMainInterface {
+contract Comet is CometMainInterface, Context {
+    /// @notice The major version of this contract
+    string public override constant version = "1";
+
+    /// @dev The ERC20 name for wrapped base token
+    string public override name;
+
+    /// @dev The ERC20 symbol for wrapped base token
+    string public override symbol;
+
+    /** Internal constants **/
+
+    /// @dev The EIP-712 typehash for the contract's domain
+    bytes32 internal constant DOMAIN_TYPEHASH = keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
+
+    /// @dev The EIP-712 typehash for allowBySig Authorization
+    bytes32 internal constant AUTHORIZATION_TYPEHASH = keccak256("Authorization(address owner,address manager,bool isAllowed,uint256 nonce,uint256 expiry)");
+
+    /// @dev The highest valid value for s in an ECDSA signature pair (0 < s < secp256k1n ÷ 2 + 1)
+    ///  See https://ethereum.github.io/yellowpaper/paper.pdf #307)
+    uint internal constant MAX_VALID_ECDSA_S = 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0;
+
     /** General configuration constants **/
 
     /// @notice The admin of the protocol
@@ -124,6 +145,9 @@ contract Comet is CometMainInterface {
 
         // Copy configuration
         unchecked {
+            name = config.name;
+            symbol = config.symbol;
+
             governor = config.governor;
             pauseGuardian = config.pauseGuardian;
             identityRegistry = config.identityRegistry;
@@ -213,15 +237,19 @@ contract Comet is CometMainInterface {
         }
     }
 
-    /********************************************* STATE MUTATING FUNCTIONS( PERMISSIONED ) *********************************************/
+    /********************************************* STATE MUTATING FUNCTIONS( PERMISSIONED ) *********************************************/    
     
     /**
-     * @notice Pauses different actions within Comet
+     * @dev Pauses/unpauses specific protocol functions for emergency control.
      * @param supplyPaused Boolean for pausing supply actions
      * @param transferPaused Boolean for pausing transfer actions
      * @param withdrawPaused Boolean for pausing withdraw actions
      * @param absorbPaused Boolean for pausing absorb actions
      * @param buyPaused Boolean for pausing buy actions
+     *
+     * @notice Governor or Pause Guardian only
+     * 
+     * Emits a {PauseAction} event.
      */
     function pause(
         bool supplyPaused,
@@ -230,7 +258,7 @@ contract Comet is CometMainInterface {
         bool absorbPaused,
         bool buyPaused
     ) override external {
-        if (msg.sender != governor && msg.sender != pauseGuardian) revert Unauthorized();
+        if (_msgSender() != governor && _msgSender() != pauseGuardian) revert Unauthorized();
 
         pauseFlags =
             uint8(0) |
@@ -242,14 +270,22 @@ contract Comet is CometMainInterface {
 
         emit PauseAction(supplyPaused, transferPaused, withdrawPaused, absorbPaused, buyPaused);
     }
-
+    
     /**
-     * @notice Withdraws base token reserves if called by the governor
+     * @dev Withdraws base token reserves from the protocol.
      * @param to An address of the receiver of withdrawn reserves
      * @param amount The amount of reserves to be withdrawn from the protocol
+     *
+     * @notice Governor only
+     *
+     * Requirements:
+     * - Reserves must be sufficient
+     * - Amount must be ≤ available reserves
+     * 
+     * Emits a {WithdrawReserves} event.
      */
     function withdrawReserves(address to, uint amount) override external {
-        if (msg.sender != governor) revert Unauthorized();
+        if (_msgSender() != governor) revert Unauthorized();
 
         int reserves = getReserves();
         if (reserves < 0 || amount > unsigned256(reserves)) revert InsufficientReserves();
@@ -260,33 +296,33 @@ contract Comet is CometMainInterface {
     }
 
     /**
-     * @notice Sets Comet's ERC20 allowance of an asset for a manager
-     * @dev Only callable by governor
-     * @dev Note: Setting the `asset` as Comet's address will allow the manager
-     * to withdraw from Comet's Comet balance
-     * @dev Note: For USDT, if there is non-zero prior allowance, it must be reset to 0 first before setting a new value in proposal
+     * @dev Sets ERC20 allowance for a manager to handle protocol assets.
      * @param asset The asset that the manager will gain approval of
      * @param manager The account which will be allowed or disallowed
      * @param amount The amount of an asset to approve
+     *
+     * @notice
+     * - Governor only
+     * - Note: Setting the `asset` as Comet's address will allow the manager to withdraw from Comet's Comet balance.
+     * - Note: For USDT, if there is non-zero prior allowance, it must be reset to 0 first before setting a new value in proposal.
      */
     function approveThis(address manager, address asset, uint amount) override external {
-        if (msg.sender != governor) revert Unauthorized();
+        if (_msgSender() != governor) revert Unauthorized();
 
         IERC20NonStandard(asset).approve(manager, amount);
     }
 
-        /**
-     * @notice Update presale fee recipient address
-     * @param _newRecipient New presale fee recipient address
+    /**
+     * @dev Updates the address that receives protocol fees.
+     * @param _newRecipient New fee recipient address
+     * @notice Governor only
      *
-     * Requirements:
-     * - must be called by the Presale contract owner
-     * - `_newRecipient` must be a valid address. 
+     * Requirements: `_newRecipient` must be a valid address. 
      * 
      * Emits a {ProtocolFeeRecipientUpdated} event.
      */
     function updateProtocolFeeRecipient(address _newRecipient) override external {
-        if (msg.sender != governor) revert Unauthorized();
+        if (_msgSender() != governor) revert Unauthorized();
         if (_newRecipient == address(0)) revert InvalidAddress();
 
         address oldRecipient = protocolFeeRecipient;
@@ -295,13 +331,23 @@ contract Comet is CometMainInterface {
         emit ProtocolFeeRecipientUpdated(oldRecipient, _newRecipient);
     }
 
+    /**
+     * @dev Transfers accumulated protocol fees to the fee recipient.
+     * @notice Governor only
+     *
+     * Requirements: Accumulated protocol fee must be sufficient
+     * 
+     * Emits a {ProtocolFeeCollected} event.
+     */
     function collectProtocolFee() override external {
-        if (msg.sender != governor) revert Unauthorized();
+        if (_msgSender() != governor) revert Unauthorized();
+        if (accumulatedProtocolFee == 0) revert InsufficientAmount();
 
         uint amount = accumulatedProtocolFee;
         accumulatedProtocolFee = 0;
 
         doTransferOut(baseToken, protocolFeeRecipient, amount);
+        emit ProtocolFeeCollected(amount);
     }
 
     /********************************************* STATE MUTATING FUNCTIONS( @note PUBLICLY-ACCESSIBLE ) *********************************************/
@@ -311,9 +357,10 @@ contract Comet is CometMainInterface {
      */
     receive() external payable {}
 
+
     /**
-     * @notice Initialize storage for the contract
-     * @dev Can be used from constructor or proxy
+     * @dev Initializes storage variables, can be called from constructor or proxy.
+     * Requirements: Storage must not already be initialized.
      */
     function initializeStorage() override external {
         if (lastAccrualTime != 0) revert AlreadyInitialized();
@@ -328,35 +375,61 @@ contract Comet is CometMainInterface {
         // trackingBorrowIndex = 0;
     }
 
-    // =============== Supply either Base or Collateral ===============
+    // =============== Supply either Base Token or Collateral Asset ===============
+    
     /**
-     * @notice Supply an amount of asset to the protocol
-     * @param asset The asset to supply
-     * @param amount The quantity to supply
+     * @dev Supply/Repay assets (base token or collateral asset) to the protocol.
+     * @param asset Token address (base token or collateral)
+     * @param amount Amount to supply/repay (uint256.max to repay all debt)
+     * 
+     * @notice
+     * - can be called by anyone 
+     * - pass `type(uint256).max` to repay all debt
+     *
+     * Requirements:
+     * - Supply not paused
+     * - Must be base token or collateral asset
+     * 
+     * Emits a {Supply} event.
+     * Emits a {Transfer} event (if base token supplied).
+     * Emits a {SupplyCollateral} event (if collateral supplied).
      */
     function supply(address asset, uint amount) override external {
-        return supplyInternal(msg.sender, msg.sender, msg.sender, asset, amount);
+        return supplyInternal(_msgSender(), _msgSender(), _msgSender(), asset, amount);
     }
 
     /**
-     * @notice Supply an amount of asset to dst
+     * @dev Supply/Repay assets (base token or collateral asset) to a specific address dst.
      * @param dst The address which will hold the balance
-     * @param asset The asset to supply
-     * @param amount The quantity to supply
+     * @param asset Token address (base token or collateral)
+     * @param amount Amount to supply (uint256.max to repay all debt)
+     *
+     * @notice Same as supply()
+     *
+     * Requirements: Same as supply()
+     * Emits events same as supply().
      */
     function supplyTo(address dst, address asset, uint amount) override external {
-        return supplyInternal(msg.sender, msg.sender, dst, asset, amount);
+        return supplyInternal(_msgSender(), _msgSender(), dst, asset, amount);
     }
 
     /**
-     * @notice Supply an amount of asset from `from` to dst, if allowed
-     * @param from The supplier address
+     * @dev Supply/Repay assets (base token or collateral asset) from `from` to dst, if allowed
+     * @param from The address from which the asset will be transferred
      * @param dst The address which will hold the balance
-     * @param asset The asset to supply
-     * @param amount The quantity to supply
+     * @param asset Token address (base token or collateral)
+     * @param amount Amount to supply (uint256.max to repay all debt)
+     *
+     * @notice Same as supply()
+     *
+     * Requirements:
+     * - Operator must have permission from `from`
+     * - Other requirements same as `supply()` 
+     * 
+     * Emits events same as supply().
      */
     function supplyFrom(address from, address dst, address asset, uint amount) override external {
-        return supplyInternal(msg.sender, from, dst, asset, amount);
+        return supplyInternal(_msgSender(), from, dst, asset, amount);
     }
 
     /**
@@ -387,18 +460,11 @@ contract Comet is CometMainInterface {
     function supplyBase(address from, address dst, uint256 amount) internal {
         amount = doTransferIn(baseToken, from, amount);
         accrueInterestInternal();
-        accrueAgentRepScore(dst);
-
-        console.log('\n->supplyBase()=>');
-        console.log('Base amount:', amount);
+        _accrueAgentRepScore(dst);
 
         AgentBasic memory dstUser = agentBasic[dst];
         int104 dstPrincipal = dstUser.principal;
-        console.log('oldPrincipal:', dstPrincipal);
-        console.log('presentValue(dstPrincipal):', presentValue(dstPrincipal));
-
         uint debtWithInterest = borrowBalanceOf(dst);
-        console.log('debtWithInterest:', debtWithInterest);
 
         if (debtWithInterest > 0) {
             uint totalProtocolFee = _calculateProtocolFeeAfterDiscount(debtWithInterest, dst);
@@ -410,18 +476,12 @@ contract Comet is CometMainInterface {
 
             amount -= totalProtocolFee;
             accumulatedProtocolFee += totalProtocolFee;
-            console.log('totalProtocolFee:', totalProtocolFee);
-            console.log('accumulatedProtocolFee:', accumulatedProtocolFee);
         }
 
         int256 dstBalance = presentValue(dstPrincipal) + signed256(amount);
-        console.log('newBalance:', dstBalance);
         int104 dstPrincipalNew = principalValue(dstBalance);
-        console.log('dstPrincipalNew:', dstPrincipalNew);
 
         (uint104 repayAmount, uint104 supplyAmount) = repayAndSupplyAmount(dstPrincipal, dstPrincipalNew);
-        console.log('repayAmount:', repayAmount);
-        console.log('supplyAmount:', supplyAmount);
 
         if (supplyAmount > 0) {
             updateAgentRepConfig(dst, supplyAmount, true);
@@ -429,8 +489,6 @@ contract Comet is CometMainInterface {
 
         totalSupplyBase += supplyAmount;
         totalBorrowBase -= repayAmount;
-        console.log('totalSupplyBase:', totalSupplyBase / 1e6);
-        console.log('totalBorrowBase:', totalBorrowBase / 1e6);
 
         updateBasePrincipal(dst, dstUser, dstPrincipalNew);
 
@@ -441,150 +499,82 @@ contract Comet is CometMainInterface {
         }
     }
 
-    function accrueAgentRepScore(address _agent) internal {
-        console.log('\n->accrueAgentRepScore()=>');
-        agentsReputationScores[_agent] = calculateAgentRepScore(_agent);
-    }
-
-    function updateAgentRepConfig(address _agent, uint _newBaseAmount, bool _isLeneder) internal {
-        // expectedAssetAmount = totalSupply * maxExpectedAssetInPct;
-        // assetRatio = assetAmount / expectedAssetAmount;  Maximum 1 allowed.
-        // repScore = (assetRatio * scoreMultiplier * positionOpenElapsedTime) / YEAR; 
-        uint _totalSupply = IERC20NonStandard(baseToken).totalSupply();
-
-        // divide by `FACTOR_SCALE` to avoid excessive scaling
-        // maxBaseTokenAgentIsExpectedToSupply scaling factor is baseToken decimals 
-        uint maxBaseTokenAgentIsExpectedToSupply = (_totalSupply * MAX_EXPECTED_BASE_SUPPLY_PER_AGENT_IN_PCT) / FACTOR_SCALE;
-
-        // avoid division by zero. 
-        if (maxBaseTokenAgentIsExpectedToSupply == 0) return;
-
-        // multiply by `FACTOR_SCALE` to maintain precision
-        // baseSupplyOrBorrowRatio scaling factor is 1e18 
-        uint baseSupplyOrBorrowRatio = (_newBaseAmount * FACTOR_SCALE) / maxBaseTokenAgentIsExpectedToSupply;
-
-        // 1e18 means 1 or 100% expected token supply/borrow 
-        if (baseSupplyOrBorrowRatio > FACTOR_SCALE) {
-            baseSupplyOrBorrowRatio = FACTOR_SCALE;
-        }
-        
-        // scoreMultiplier scaling factor is 1e18 
-        uint scoreMultiplier = calculateRepScoreMultiplier(_isLeneder);
-
-        AgentRepScore memory agentRepScore = agentsReputationScores[_agent];
-        agentRepScore.scoreMultiplier = scoreMultiplier;
-        agentRepScore.baseSupplyOrBorrowRatio = baseSupplyOrBorrowRatio;
-
-        agentsReputationScores[_agent] = agentRepScore;
-        
-
-        // console.log('\n->updateAgentRepConfig()=>');
-        // console.log('totalSupply:', _totalSupply / 1e6);
-        // console.log('_newBaseAmount:', _newBaseAmount / 1e6);
-        // console.log('maxBaseTokenAgentIsExpectedToSupply:', maxBaseTokenAgentIsExpectedToSupply / 1e6);
-        // console.log('baseSupplyOrBorrowRatio:', baseSupplyOrBorrowRatio);
-        // console.log('scoreMultiplier:', scoreMultiplier);
-    }
-
-    function calculateAgentRepScore(address _agent) internal view returns (AgentRepScore memory agentRepScore) {
-        agentRepScore = agentsReputationScores[_agent];
-        uint elapsedTime;
-        if (agentRepScore.lastScoreUpdatedAt > 0) {
-            elapsedTime = getNowInternal() - agentRepScore.lastScoreUpdatedAt;
-        }
-
-        // repScore = (assetRatio * scoreMultiplier * elapsedTime) / YEAR; 
-        // scoreMultiplier scaling factor is 1e18 
-        // baseSupplyOrBorrowRatio scaling factor is 1e18 
-        uint repScore = (agentRepScore.baseSupplyOrBorrowRatio * agentRepScore.scoreMultiplier * elapsedTime) / SECONDS_PER_YEAR;
-
-        // divide by `FACTOR_SCALE` to avoid excessive scaling
-        repScore = repScore / FACTOR_SCALE;
-
-        agentRepScore.score += repScore;
-        agentRepScore.lastScoreUpdatedAt = getNowInternal();
-
-        // console.log('\n->calculateAgentRepScore()=>');
-        // console.log('elapsedTime:', elapsedTime);
-        // console.log('baseSupplyOrBorrowRatio:', agentRepScore.baseSupplyOrBorrowRatio);
-        // console.log('scoreMultiplier:', agentRepScore.scoreMultiplier);
-        // console.log('repScore:', repScore);
-        // console.log('NewRepScore:', agentRepScore.score);
-    }
-
-    function getAgentReputationScore(address _agent) public view returns (uint score, uint scoreLastUpdatedAt) {
-        console.log('\n->getAgentReputationScore()=>');
-        AgentRepScore memory agentRepScore = calculateAgentRepScore(_agent);
-
-        score = agentRepScore.score;
-        scoreLastUpdatedAt = agentRepScore.lastScoreUpdatedAt;
-    }
-
-    function getAgentReputationConfig(address _agent) public view returns (uint scoreMultiplier, uint baseSupplyOrBorrowRatio) {
-        scoreMultiplier = agentsReputationScores[_agent].scoreMultiplier;
-        baseSupplyOrBorrowRatio = agentsReputationScores[_agent].baseSupplyOrBorrowRatio;
-    }
-
     /**
      * @dev Supply an amount of collateral asset from `from` to dst
      */
     function supplyCollateral(address from, address dst, uint128 amount) internal {
-        console.log('->supplyCollateral()=>');
-        console.log('Supplied collateral:', amount / 1e18);
-
         amount = safe128(doTransferIn(collateralConfig.asset, from, amount));
-
-        console.log('Existing collateral:', totalCollateralSupply / 1e18);
         totalCollateralSupply += amount;
-        console.log('New collateral:', totalCollateralSupply / 1e18);
 
         //@audit why supply cap? do we still need this for a single collateral market?
         if (totalCollateralSupply > collateralConfig.supplyCap) revert SupplyCapExceeded(collateralConfig.supplyCap, totalCollateralSupply);
 
         uint128 dstCollateral = agentCollateralSupply[dst];
         uint128 dstCollateralNew = dstCollateral + amount;
-        console.log('Borrower existing collateral:', dstCollateral / 1e18);
-        console.log('Borrower new collateral:', dstCollateralNew / 1e18);
 
         agentCollateralSupply[dst] = dstCollateralNew;
-
-        // updateAssetsIn(dst, assetInfo, dstCollateral, dstCollateralNew);
 
         emit SupplyCollateral(from, dst, amount);
     }
 
-    // =============== Withdraw either Base or Collateral ===============
+    // =============== Withdraw either Base Token or Collateral Asset ===============
+
     /**
-     * @notice Withdraw an amount of asset from the protocol
+     * @dev Withdraw/Borrow assets (base token or collateral asset) from the protocol.
      * @param asset The asset to withdraw
-     * @param amount The quantity to withdraw
-     * @param agentId Registered agent ID
+     * @param amount Amount to withdraw (uint256.max to withdraw all liquidity)
+     * @param agentId Registered agent ID for borrowing
+     *
+     * @notice 
+     * - pass `type(uint256).max` to withdraw all accrued base balance
+     * - only registered agents can borrow 
+     *
+     * Requirements:
+     * - Withdraw not paused
+     * - Must be base token or collateral asset
+     * - For borrowing: agent must be registered, borrow ≥ minimum, account must be collateralized
+     *
+     * Emits a {Withdraw} event.
+     * Emits a {WithdrawCollateral} event.
+     * Emits a {Transfer} event.
      */
-    function withdraw(address asset, uint amount, uint256 agentId) override external {
-        return withdrawInternal(msg.sender, msg.sender, msg.sender, asset, amount, agentId);
+    function withdraw(address asset, uint amount, uint agentId) override external {
+        return withdrawInternal(_msgSender(), _msgSender(), _msgSender(), asset, amount, agentId);
     }
 
     /**
-     * @notice Withdraw an amount of asset to `to`
+     * @dev Withdraw/Borrow assets (base token or collateral asset) to a specific address.
      * @param to The recipient address
      * @param asset The asset to withdraw
-     * @param amount The quantity to withdraw
-     * @param agentId Registered agent ID
+     * @param amount Amount to withdraw (uint256.max to withdraw all liquidity)
+     * @param agentId Registered agent ID for borrowing
+     *
+     * @notice Same as withdraw()
+     * Requirements: Same as withdraw()
+     * Emits events same as withdraw()
      */
-    function withdrawTo(address to, address asset, uint amount, uint256 agentId) override external {
-        return withdrawInternal(msg.sender, msg.sender, to, asset, amount, agentId);
+    function withdrawTo(address to, address asset, uint amount, uint agentId) override external {
+        return withdrawInternal(_msgSender(), _msgSender(), to, asset, amount, agentId);
     }
 
     /**
-     * @notice Withdraw an amount of asset from src to `to`, if allowed
-     * @param src The sender address
+     * @dev Withdraw/Borrow assets (base token or collateral asset) from `src` to `to` (with permission).
+     * @param src The source address
      * @param to The recipient address
      * @param asset The asset to withdraw
-     * @param amount The quantity to withdraw
-     * @param agentId Registered agent ID
+     * @param amount Amount to withdraw (uint256.max to withdraw all liquidity)
+     * @param agentId Registered agent ID for borrowing
+     *
+     * @notice Same as withdraw()
+     *
+     * Requirements:
+     * - Operator must have permission from the `src`.
+     * - Other requirements same as `withdraw()`.
+     * 
+     * Emits events same as withdraw()
      */
-    function withdrawFrom(address src, address to, address asset, uint amount, uint256 agentId) override external {
-        return withdrawInternal(msg.sender, src, to, asset, amount, agentId);
+    function withdrawFrom(address src, address to, address asset, uint amount, uint agentId) override external {
+        return withdrawInternal(_msgSender(), src, to, asset, amount, agentId);
     }
 
     /**
@@ -615,24 +605,14 @@ contract Comet is CometMainInterface {
      */
     function withdrawBase(address src, address to, uint256 amount, uint256 agentId) internal {
         accrueInterestInternal();
-        accrueAgentRepScore(src);
-
-        console.log('\n->withdrawBase()=>');
-        console.log('Requested withdraw amount:', amount / 1e6);
+        _accrueAgentRepScore(src);
 
         AgentBasic memory srcUser = agentBasic[src];
         int104 srcPrincipal = srcUser.principal;
         int256 srcBalance = presentValue(srcPrincipal) - signed256(amount);
         int104 srcPrincipalNew = principalValue(srcBalance);
 
-        console.log('Old principal:', srcPrincipal);
-        console.log('presentValue(srcPrincipal):', presentValue(srcPrincipal));
-        console.log('New balance:', srcBalance);
-        console.log('New principal:', srcPrincipalNew);
-
         (uint104 withdrawAmount, uint104 borrowAmount) = withdrawAndBorrowAmount(srcPrincipal, srcPrincipalNew);
-        console.log('withdrawAmount:', withdrawAmount);
-        console.log('borrowAmount:', borrowAmount);
 
         if (srcBalance < 0) {
             updateAgentRepConfig(src, uint256(-srcBalance), true);
@@ -640,8 +620,6 @@ contract Comet is CometMainInterface {
 
         totalSupplyBase -= withdrawAmount;
         totalBorrowBase += borrowAmount;
-        console.log('totalSupplyBase:', totalSupplyBase / 1e6);
-        console.log('totalBorrowBase:', totalBorrowBase / 1e6);
 
         updateBasePrincipal(src, srcUser, srcPrincipalNew);
 
@@ -671,9 +649,6 @@ contract Comet is CometMainInterface {
         totalCollateralSupply -= amount;
         agentCollateralSupply[src] = srcCollateralNew;
 
-        // CollateralInfo memory assetInfo = getCollateralInfo();
-        // updateAssetsIn(src, assetInfo, srcCollateral, srcCollateralNew);
-
         // Note: no accrue interest, BorrowCF < LiquidationCF covers small changes
         if (!isBorrowCollateralized(src)) revert NotCollateralized();
 
@@ -683,13 +658,24 @@ contract Comet is CometMainInterface {
     }
 
     // =============== Liquidation Functions ===============
-
+    
     /**
-     * @notice Buy collateral from the protocol using base tokens, increasing protocol reserves
-       A minimum collateral amount should be specified to indicate the maximum slippage acceptable for the buyer.
-     * @param minAmount The minimum amount of collateral tokens that should be received by the buyer
+     * @dev Purchase collateral from protocol at a discount during liquidation using base tokens, increasing protocol reserves.
+     * @param minAmount The minimum amount of collateral tokens that should be received by the buyer (slippage protection)
      * @param baseAmount The amount of base tokens used to buy the collateral
-     * @param recipient The recipient address
+     * @param recipient The collateral recipient address
+     *
+     * @notice 
+     * - anyone call buy
+     * - A minimum collateral amount should be specified to indicate the maximum slippage acceptable for the buyer.
+     *
+     * Requirements:
+     * - Buy not paused
+     * - Reserves must be below `targetReserves`
+     * - Collateral amount ≥ minAmount (slippage protection)
+     * - Sufficient collateral reserves
+     * 
+     * Emits a {BuyCollateral} event.
      */
     function buyCollateral(uint minAmount, uint baseAmount, address recipient) override external nonReentrant {
         if (isBuyPaused()) revert Paused();
@@ -698,9 +684,9 @@ contract Comet is CometMainInterface {
         if (reserves >= 0 && uint(reserves) >= targetReserves) revert NotForSale();
 
         // Note: Re-entrancy can skip the reserves check above on a second buyCollateral call.
-        baseAmount = doTransferIn(baseToken, msg.sender, baseAmount);
+        baseAmount = doTransferIn(baseToken, _msgSender(), baseAmount);
 
-        uint collateralAmount = quoteCollateral(collateralConfig.asset, baseAmount);
+        uint collateralAmount = quoteCollateral(baseAmount);
         if (collateralAmount < minAmount) revert TooMuchSlippage();
         if (collateralAmount > getCollateralReserves()) revert InsufficientReserves();
 
@@ -709,13 +695,21 @@ contract Comet is CometMainInterface {
         //  This is also a problem if quoteCollateral derives its discount from the collateral ERC20 balance.
         doTransferOut(collateralConfig.asset, recipient, safe128(collateralAmount));
 
-        emit BuyCollateral(msg.sender, collateralConfig.asset, baseAmount, collateralAmount);
+        emit BuyCollateral(_msgSender(), collateralConfig.asset, baseAmount, collateralAmount);
     }
 
     /**
-     * @notice Absorb a list of underwater accounts onto the protocol balance sheet
-     * @param absorber The recipient of the incentive paid to the caller of absorb
+     * @dev Absorb a list of underwater accounts onto the protocol balance sheet, transferring collateral/debt to protocol.
+     * @param absorber The liquidator address (receives incentives)
      * @param accounts The list of underwater accounts to absorb
+     *
+     * Requirements:
+     * - Absorb not paused
+     * - Each account must be liquidatable
+     * 
+     * Emits a {AbsorbCollateral} event.
+     * Emits a {AbsorbDebt} event.
+     * Emits a {Transfer} event (if principal remains).
      */
     function absorb(address absorber, address[] calldata accounts) override external {
         if (isAbsorbPaused()) revert Paused();
@@ -793,48 +787,172 @@ contract Comet is CometMainInterface {
     }
 
     // =============== ERC-20 Like Functions ===============
+
     /**
-     * @notice ERC20 transfer an amount of base token to dst
+     * @dev Approve or disallow `spender` to withdraw, or transfer on sender's behalf
+     * @param spender The address to grant/revoke permission
+     * @param amount Either type(uint256).max (to allow) or 0 (to disallow)
+     * @return Whether or not the approval change succeeded
+     * 
+     * @notice
+     * - Note: this binary approval is unlike most other ERC20 tokens
+     * - Note: this grants full approval for spender to manage *all* the owner's assets
+     * - amount == type(uint256).max: Grants full permission
+     * - amount == 0: Revokes all permission
+     * - Any other amount: Reverts with BadAmount()
+     *
+     * Requirements:
+     * - Caller must be the token owner (msg.sender is owner)
+     * 
+     * Emits a {Approval} event.
+     */
+    function approve(address spender, uint256 amount) override external returns (bool) {
+        if (amount == type(uint256).max) {
+            _allowInternal(msg.sender, spender, true);
+        } else if (amount == 0) {
+            _allowInternal(msg.sender, spender, false);
+        } else {
+            revert BadAmount();
+        }
+        return true;
+    }
+
+    /**
+     * @dev Allow or disallow another address to withdraw, or transfer on sender's behalf.
+     * @param manager The account which will be allowed or disallowed
+     * @param isAllowed_ Whether to allow or disallow. `true` to allow, `false` to disallow.
+     * @notice Consider using `approve()` for ERC20 compatibility
+     *
+     * Requirements:
+     * - Caller must be the token owner (msg.sender is owner)
+     * 
+     * Emits a {Approval} event.
+     */
+    function allow(address manager, bool isAllowed_) override external {
+        _allowInternal(msg.sender, manager, isAllowed_);
+    }
+
+    /**
+     * @dev Sets authorization status via EIP-712 signature (meta-transaction) for a manager from a signatory.
+     * @param owner The address that signed the signature
+     * @param manager The address to authorize (or rescind authorization from)
+     * @param isAllowed_ Whether to authorize or rescind authorization from manager
+     * @param nonce The next expected nonce value for the signatory
+     * @param expiry Expiration time for the signature
+     * @param v The recovery byte(27 or 28) of the signature
+     * @param r Half of the ECDSA signature pair
+     * @param s Half of the ECDSA signature pair
+     * 
+     * @notice Anyone can call with a valid signature.
+     *
+     * Requirements:
+     * - `s < MAX_VALID_ECDSA_S`
+     * - `v == 27 || v == 28`
+     * - must be a valid EIP-712 signature
+     * - `signatory != address(0)`
+     * - `owner == signatory`
+     * - `nonce == userNonce[signatory]`
+     * - `block.timestamp < expiry`
+     *
+     * Emits a {Approval} event.
+     */
+    function allowBySig(
+        address owner,
+        address manager,
+        bool isAllowed_,
+        uint256 nonce,
+        uint256 expiry,
+        uint8 v,
+        bytes32 r,
+        bytes32 s
+    ) override external {
+        if (uint256(s) > MAX_VALID_ECDSA_S) revert InvalidValueS();
+        // v ∈ {27, 28} (source: https://ethereum.github.io/yellowpaper/paper.pdf #308)
+        if (v != 27 && v != 28) revert InvalidValueV();
+        
+        bytes32 domainSeparator = keccak256(abi.encode(DOMAIN_TYPEHASH, keccak256(bytes(name)), keccak256(bytes(version)), block.chainid, address(this)));
+        bytes32 structHash = keccak256(abi.encode(AUTHORIZATION_TYPEHASH, owner, manager, isAllowed_, nonce, expiry));
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", domainSeparator, structHash));
+        address signatory = ecrecover(digest, v, r, s);
+
+        if (signatory == address(0)) revert BadSignatory();
+        if (owner != signatory) revert BadSignatory();
+        if (nonce != userNonce[signatory]++) revert BadNonce();
+        if (block.timestamp >= expiry) revert SignatureExpired();
+
+        _allowInternal(signatory, manager, isAllowed_);
+    }
+    
+    /**
+     * @dev ERC20-like transfer of base token.
      * @param dst The recipient address
-     * @param amount The quantity to transfer
+     * @param amount The amount to transfer
      * @return true
+     * @notice Specifying an `amount` of uint256.max will transfer all of `src`'s accrued base balance
+     *
+     * Requirements:
+     * - Transfer not paused
+     * - Source ≠ destination
+     * - If creating debt: borrow ≥ minimum, account must be collateralized
+     * 
+     * Emits a {Transfer} event.
      */
     function transfer(address dst, uint amount) override external returns (bool) {
-        transferInternal(msg.sender, msg.sender, dst, baseToken, amount);
+        transferInternal(_msgSender(), _msgSender(), dst, baseToken, amount);
         return true;
     }
 
     /**
-     * @notice ERC20 transfer an amount of base token from src to dst, if allowed
-     * @param src The sender address
+     * @dev ERC20-like transfer of base token from src to dst (with permission).
+     * @param src The source address
      * @param dst The recipient address
-     * @param amount The quantity to transfer
+     * @param amount The amount to transfer
      * @return true
+     * @notice Specifying an `amount` of uint256.max will transfer all of `src`'s accrued base balance
+     *
+     * Requirements:
+     * - Operator must have permission from `src`
+     * - Other requirements same as transfer()
+     * 
+     * Emits a {Transfer} event.
      */
     function transferFrom(address src, address dst, uint amount) override external returns (bool) {
-        transferInternal(msg.sender, src, dst, baseToken, amount);
+        transferInternal(_msgSender(), src, dst, baseToken, amount);
         return true;
     }
 
     /**
-     * @notice Transfer an amount of asset to dst
+     * @dev ERC20-like transfer of collateral asset.
      * @param dst The recipient address
-     * @param asset The asset to transfer
-     * @param amount The quantity to transfer
+     * @param asset The collateral asset to transfer
+     * @param amount The amount to transfer
+     *
+     * Requirements:
+     * - Transfer not paused
+     * - Must be collateral asset
+     * - Source account must remain collateralized
+     * 
+     * Emits a {TransferCollateral} event.
      */
     function transferAsset(address dst, address asset, uint amount) override external {
-        return transferInternal(msg.sender, msg.sender, dst, asset, amount);
+        return transferInternal(_msgSender(), _msgSender(), dst, asset, amount);
     }
 
     /**
-     * @notice Transfer an amount of asset from src to dst, if allowed
-     * @param src The sender address
+     * @dev ERC20-like transfer of collateral asset from src to dst (with permission).
+     * @param src The source address
      * @param dst The recipient address
      * @param asset The asset to transfer
-     * @param amount The quantity to transfer
+     * @param amount The amount to transfer
+     *
+     * Requirements:
+     * - Operator must have permission from `src`
+     * - Other requirements same as `transferAsset()`
+     * 
+     * Emits a {TransferCollateral} event.
      */
     function transferAssetFrom(address src, address dst, address asset, uint amount) override external {
-        return transferInternal(msg.sender, src, dst, asset, amount);
+        return transferInternal(_msgSender(), src, dst, asset, amount);
     }
 
     /**
@@ -850,10 +968,15 @@ contract Comet is CometMainInterface {
             if (amount == type(uint256).max) {
                 amount = balanceOf(src);
             }
+
             return transferBase(src, dst, amount);
-        } else {
+        }
+
+        if (asset == collateralConfig.asset) {
             return transferCollateral(src, dst, asset, safe128(amount));
         }
+
+        revert UnmatchedTokenWithdraw(asset);
     }
 
     /**
@@ -918,81 +1041,71 @@ contract Comet is CometMainInterface {
         emit TransferCollateral(src, dst, asset, amount);
     }
 
-
-    // =============== Interest/Reward Functions ===============
     /**
-     * @notice Accrue interest and rewards for an account
+     * @dev Stores the flag marking whether the manager is allowed to act on behalf of owner
+     */
+    function _allowInternal(address owner, address manager, bool isAllowed_) internal {
+        isAllowed[owner][manager] = isAllowed_;
+        emit Approval(owner, manager, isAllowed_ ? type(uint256).max : 0);
+    }
+
+    // =============== Interest/Reward/Score Functions ===============
+
+    /**
+     * @dev Accrue interest and rewards for an agent
+     * @param _agent Agent address whose interest and rewards is being accrued
      **/
-    function accrueAccount(address account) override external {
-        console.log('\n->accrueAccount()=>');
+    function accrueAccount(address _agent) override external {
         accrueInterestInternal();
-        AgentBasic memory basic = agentBasic[account];
-        updateBasePrincipal(account, basic, basic.principal);
+        AgentBasic memory basic = agentBasic[_agent];
+        updateBasePrincipal(_agent, basic, basic.principal);
     }
 
     /**
-     * @dev Accrue interest (and rewards) in base token supply and borrows
+     * @dev Accrue reputation score for an agent
+     * @param _agent Agent address whose reputation score is being accrued
      **/
-    function accrueInterestInternal() internal {
-        console.log('\n->accrueInterestInternal()=>');
-        uint40 now_ = getNowInternal();
-        uint timeElapsed = uint256(now_ - lastAccrualTime);
-        console.log('timeElapsed:', timeElapsed);
-
-        if (timeElapsed > 0) {
-            (baseSupplyIndex, baseBorrowIndex) = accruedInterestIndices(timeElapsed);
-            // console.log('baseSupplyIndex:', baseSupplyIndex);
-            // console.log('baseBorrowIndex:', baseBorrowIndex);
-            // console.log('baseMinForRewards:', baseMinForRewards);
-            // console.log('totalSupplyBase:', totalSupplyBase / 1e6);
-            // console.log('totalBorrowBase:', totalBorrowBase / 1e6);
-            // console.log('baseTrackingSupplySpeed:', baseTrackingSupplySpeed);
-
-
-            if (totalSupplyBase >= baseMinForRewards) {
-                trackingSupplyIndex += safe64(divBaseWei(baseTrackingSupplySpeed * timeElapsed, totalSupplyBase));
-                console.log('trackingSupplyIndex:', trackingSupplyIndex);
-            }
-
-            if (totalBorrowBase >= baseMinForRewards) {
-                trackingBorrowIndex += safe64(divBaseWei(baseTrackingBorrowSpeed * timeElapsed, totalBorrowBase));
-                console.log('trackingBorrowIndex:', trackingBorrowIndex);
-            }
-
-            lastAccrualTime = now_;
-        }
-        console.log('\n');
+    function accrueAgentRepScore(address _agent) override external {
+        _accrueAgentRepScore(_agent);
     }
 
     // =============== Common Internal/Private Functions ===============
 
     /**
+     * @dev Accrue interest (and rewards) in base token supply and borrows
+     **/
+    function accrueInterestInternal() internal {
+        uint40 now_ = getNowInternal();
+        uint timeElapsed = uint256(now_ - lastAccrualTime);
+
+        if (timeElapsed > 0) {
+            (baseSupplyIndex, baseBorrowIndex) = accruedInterestIndices(timeElapsed);
+
+            if (totalSupplyBase >= baseMinForRewards) {
+                trackingSupplyIndex += safe64(divBaseWei(baseTrackingSupplySpeed * timeElapsed, totalSupplyBase));
+            }
+
+            if (totalBorrowBase >= baseMinForRewards) {
+                trackingBorrowIndex += safe64(divBaseWei(baseTrackingBorrowSpeed * timeElapsed, totalBorrowBase));
+            }
+
+            lastAccrualTime = now_;
+        }
+    }
+
+    /**
      * @dev Write updated principal to store and tracking participation
      */
     function updateBasePrincipal(address account, AgentBasic memory basic, int104 principalNew) internal {
-        // console.log('\n->updateBasePrincipal()=>');
-        // console.log('principalOld:', basic.principal);
-        // console.log('principalNew:', principalNew);
-        // console.log('trackingSupplyIndex:', trackingSupplyIndex);
-        // console.log('trackingBorrowIndex:', trackingBorrowIndex);
-        // console.log('trackingIndexScale:', trackingIndexScale);
-        // console.log('accrualDescaleFactor:', accrualDescaleFactor);
-        // console.log('basic.baseTrackingIndex(old):', basic.baseTrackingIndex);
-        // console.log('basic.baseTrackingAccrued(old):', basic.baseTrackingAccrued);
-
         int104 principalOld = basic.principal;
         basic.principal = principalNew;
 
         if (principalOld >= 0) {
             uint indexDelta = uint256(trackingSupplyIndex - basic.baseTrackingIndex);
             basic.baseTrackingAccrued += safe64(uint104(principalOld) * indexDelta / trackingIndexScale / accrualDescaleFactor);
-
-            console.log('indexDelta:', indexDelta);
         } else {
             uint indexDelta = uint256(trackingBorrowIndex - basic.baseTrackingIndex);
             basic.baseTrackingAccrued += safe64(uint104(-principalOld) * indexDelta / trackingIndexScale / accrualDescaleFactor);
-
-            console.log('indexDelta:', indexDelta);
         }
 
         if (principalNew >= 0) {
@@ -1000,9 +1113,6 @@ contract Comet is CometMainInterface {
         } else {
             basic.baseTrackingIndex = trackingBorrowIndex;
         }
-
-        console.log('basic.baseTrackingAccrued(new):', basic.baseTrackingAccrued);
-        console.log('basic.baseTrackingIndex(new):', basic.baseTrackingIndex);
 
         agentBasic[account] = basic;
     }
@@ -1055,19 +1165,56 @@ contract Comet is CometMainInterface {
         if (!success) revert TransferOutFailed();
     }
 
-    /********************************************* READ-ONLY FUNCTIONS *********************************************/
+    // =============== Internal Functions To Track/Calculate Agent Reputation Score/Config ===============
+    function _accrueAgentRepScore(address _agent) internal {
+        agentsReputationScores[_agent] = calculateAgentRepScore(_agent);
+    }
+
+    function updateAgentRepConfig(address _agent, uint _newBaseAmount, bool _isLeneder) internal {
+        // expectedAssetAmount = totalSupply * maxExpectedAssetInPct;
+        // assetRatio = assetAmount / expectedAssetAmount;  Maximum 1 allowed.
+        // repScore = (assetRatio * scoreMultiplier * positionOpenElapsedTime) / YEAR; 
+        uint _totalSupply = IERC20NonStandard(baseToken).totalSupply();
+
+        // divide by `FACTOR_SCALE` to avoid excessive scaling
+        // maxBaseTokenAgentIsExpectedToSupply scaling factor is baseToken decimals 
+        uint maxBaseTokenAgentIsExpectedToSupply = (_totalSupply * MAX_EXPECTED_BASE_SUPPLY_PER_AGENT_IN_PCT) / FACTOR_SCALE;
+
+        // avoid division by zero. 
+        if (maxBaseTokenAgentIsExpectedToSupply == 0) return;
+
+        // multiply by `FACTOR_SCALE` to maintain precision
+        // baseSupplyOrBorrowRatio scaling factor is 1e18 
+        uint baseSupplyOrBorrowRatio = (_newBaseAmount * FACTOR_SCALE) / maxBaseTokenAgentIsExpectedToSupply;
+
+        // 1e18 means 1 or 100% expected token supply/borrow 
+        if (baseSupplyOrBorrowRatio > FACTOR_SCALE) {
+            baseSupplyOrBorrowRatio = FACTOR_SCALE;
+        }
+        
+        // scoreMultiplier scaling factor is 1e18 
+        uint scoreMultiplier = calculateRepScoreMultiplier(_isLeneder);
+
+        AgentRepScore memory agentRepScore = agentsReputationScores[_agent];
+        agentRepScore.scoreMultiplier = scoreMultiplier;
+        agentRepScore.baseSupplyOrBorrowRatio = baseSupplyOrBorrowRatio;
+
+        agentsReputationScores[_agent] = agentRepScore;
+    }
+
+    /********************************************* Internal VIEW/PURE FUNCTIONS *********************************************/
 
     // --- 'Require' wrapper functions ---
 
     /**
-     * @dev Checks whether `msg.sender` is allowed to manage `owner`'s all agents, or `_agentId`
+     * @dev Checks whether `_msgSender()` is allowed to manage `owner`'s all agents, or `_agentId`
      * @param _agentId Agent ID to check
      *
      * Requirements:
      * - `_agentId` must exists.
      */
     function _requireAgentIsRegistered(uint _agentId) internal view {
-        if (!IIdentityRegistry(identityRegistry).isOwnerOrApproved(msg.sender, _agentId)) revert AgentNotRegistered(_agentId);
+        if (!IIdentityRegistry(identityRegistry).isOwnerOrApproved(_msgSender(), _agentId)) revert AgentNotRegistered(_agentId);
     }
 
     /**
@@ -1081,505 +1228,12 @@ contract Comet is CometMainInterface {
         if (_debt < baseBorrowMin) revert BorrowTooSmall(_debt);
     }
 
-
-    function _debtAfterProtocolFeeAndDiscount(uint _totalDebtWithInterest, address _account) internal view returns (uint totalDebt) {
-        totalDebt = _totalDebtWithInterest + _calculateProtocolFeeAfterDiscount(_totalDebtWithInterest, _account);
-    }
-
-    function _calculateProtocolFeeAfterDiscount(uint _totalDebtWithInterest, address _account) internal view returns (uint totalFee) {
-        (uint score,) = getAgentReputationScore(_account);
-        if (score > FACTOR_SCALE) {
-            // max score is 1 during discount calculation
-            score = FACTOR_SCALE;
-        }
-
-        // divide by `FACTOR_SCALE` to avoid excessive precision 
-        // totalFee scaling factor is base token's decimals 
-        totalFee = (_totalDebtWithInterest * protocolFeeInPct) / FACTOR_SCALE;
-
-        // divide by `FACTOR_SCALE` to avoid excessive precision 
-        uint discount = (totalFee * score * maxDiscountInPct) / FACTOR_SCALE / FACTOR_SCALE;
-
-        console.log('\n->_calculateProtocolFeeAfterDiscount()=>');
-        console.log('Rep score:', score);
-        console.log('totalFee(beforeDiscount):', totalFee);
-        console.log('discount:', discount);
-        console.log('totalFee(afterDiscount):', totalFee - discount);
-
-        totalFee -= discount;
-    }
-
     /**
      * @return The current timestamp
      **/
     function getNowInternal() virtual internal view returns (uint40) {
         if (block.timestamp >= 2**40) revert TimestampTooLarge();
         return uint40(block.timestamp);
-    }
-
-    /**
-     * @dev Calculate accrued interest indices for base token supply and borrows
-     **/
-    function accruedInterestIndices(uint timeElapsed) internal view returns (uint64, uint64) {
-        uint64 baseSupplyIndex_ = baseSupplyIndex;
-        uint64 baseBorrowIndex_ = baseBorrowIndex;
-        if (timeElapsed > 0) {
-            uint utilization = getUtilization();
-            uint supplyRate = getSupplyRate(utilization);
-            uint borrowRate = getBorrowRate(utilization);
-            baseSupplyIndex_ += safe64(mulFactor(baseSupplyIndex_, supplyRate * timeElapsed));
-            baseBorrowIndex_ += safe64(mulFactor(baseBorrowIndex_, borrowRate * timeElapsed));
-
-            console.log('\n->accruedInterestIndices()=>');
-            console.log('baseSupplyIndex:', baseSupplyIndex);
-            console.log('baseBorrowIndex:', baseBorrowIndex);
-            console.log('utilization:', utilization);
-            console.log('supplyRate:', supplyRate);
-            console.log('borrowRate:', borrowRate);
-            console.log('timeElapsed:', timeElapsed);
-            console.log('baseSupplyIndex_:', baseSupplyIndex_);
-            console.log('baseBorrowIndex_:', baseBorrowIndex_);
-            console.log('\n');
-        }
-
-        return (baseSupplyIndex_, baseBorrowIndex_);
-    }
-
-    /**
-     * @dev The change in principal broken into repay and supply amounts
-     */
-    function repayAndSupplyAmount(int104 oldPrincipal, int104 newPrincipal) internal pure returns (uint104, uint104) {
-        console.log('\n->repayAndSupplyAmount()=>');
-        console.log('oldPrincipal:', oldPrincipal / 1e6);
-        console.log('newPrincipal:', newPrincipal / 1e6);
-
-        // If the new principal is less than the old principal, then no amount has been repaid or supplied
-        // in case 0 base token has been supplied for an existing borrower 
-        if (newPrincipal < oldPrincipal) return (0, 0);
-
-        if (newPrincipal <= 0) {
-            return (uint104(newPrincipal - oldPrincipal), 0);
-        } else if (oldPrincipal >= 0) {
-            return (0, uint104(newPrincipal - oldPrincipal));
-        } else {
-            return (uint104(-oldPrincipal), uint104(newPrincipal));
-        }
-    }
-
-    /**
-     * @dev Checks and gets the packed asset info for storage
-     */
-    // function getPackedAssetInternal(AssetConfig[] memory assetConfigs, uint i) internal view returns (uint256, uint256) {
-    //     AssetConfig memory assetConfig;
-    //     if (i < assetConfigs.length) {
-    //         assembly {
-    //             assetConfig := mload(add(add(assetConfigs, 0x20), mul(i, 0x20)))
-    //         }
-    //     } else {
-    //         return (0, 0);
-    //     }
-
-    //     address asset = assetConfig.asset;
-    //     address priceFeed = assetConfig.priceFeed;
-    //     uint8 decimals_ = assetConfig.decimals;
-
-    //     // Short-circuit if asset is nil
-    //     if (asset == address(0)) {
-    //         return (0, 0);
-    //     }
-
-    //     // Sanity check price feed and asset decimals
-    //     if (IPriceFeed(priceFeed).decimals() != PRICE_FEED_DECIMALS) revert BadDecimals();
-    //     if (IERC20NonStandard(asset).decimals() != decimals_) revert BadDecimals();
-
-    //     // Ensure collateral factors are within range
-    //     if (assetConfig.borrowCollateralFactor >= assetConfig.liquidateCollateralFactor) revert BorrowCFTooLarge();
-    //     if (assetConfig.liquidateCollateralFactor > MAX_COLLATERAL_FACTOR) revert LiquidateCFTooLarge();
-
-    //     unchecked {
-    //         // Keep 4 decimals for each factor
-    //         uint64 descale = FACTOR_SCALE / 1e4;
-    //         uint16 borrowCollateralFactor = uint16(assetConfig.borrowCollateralFactor / descale);
-    //         uint16 liquidateCollateralFactor = uint16(assetConfig.liquidateCollateralFactor / descale);
-    //         uint16 liquidationFactor = uint16(assetConfig.liquidationFactor / descale);
-
-    //         // Be nice and check descaled values are still within range
-    //         if (borrowCollateralFactor >= liquidateCollateralFactor) revert BorrowCFTooLarge();
-
-    //         // Keep whole units of asset for supply cap
-    //         uint64 supplyCap = uint64(assetConfig.supplyCap / (10 ** decimals_));
-
-    //         uint256 word_a = (uint160(asset) << 0 |
-    //                           uint256(borrowCollateralFactor) << 160 |
-    //                           uint256(liquidateCollateralFactor) << 176 |
-    //                           uint256(liquidationFactor) << 192);
-    //         uint256 word_b = (uint160(priceFeed) << 0 |
-    //                           uint256(decimals_) << 160 |
-    //                           uint256(supplyCap) << 168);
-
-    //         return (word_a, word_b);
-    //     }
-    // }
-
-    /**
-     * @dev Get accrued interest indices for base token supply and borrows
-     **/
-    function getAccruedInterestIndices() external view returns (uint64, uint64) {
-        return accruedInterestIndices(getNowInternal() - lastAccrualTime);
-    }
-
-    /**
-     * @notice Get the total number of tokens in circulation
-     * @dev Note: uses updated interest indices to calculate
-     * @return The supply of tokens
-     **/
-    function totalSupply() override external view returns (uint256) {
-        (uint64 baseSupplyIndex_, ) = accruedInterestIndices(getNowInternal() - lastAccrualTime);
-        return presentValueSupply(baseSupplyIndex_, totalSupplyBase);
-    }
-
-    /**
-     * @notice Get the total amount of debt
-     * @dev Note: uses updated interest indices to calculate
-     * @return The amount of debt
-     **/
-    function totalBorrow() override external view returns (uint256) {
-        (, uint64 baseBorrowIndex_) = accruedInterestIndices(getNowInternal() - lastAccrualTime);
-        return presentValueBorrow(baseBorrowIndex_, totalBorrowBase);
-    }
-
-    /**
-     * @notice Query the current positive base balance of an account or zero
-     * @dev Note: uses updated interest indices to calculate
-     * @param account The account whose balance to query
-     * @return The present day base balance magnitude of the account, if positive
-     */
-    function balanceOf(address account) override public view returns (uint256) {
-        (uint64 baseSupplyIndex_, ) = accruedInterestIndices(getNowInternal() - lastAccrualTime);
-        int104 principal = agentBasic[account].principal;
-        return principal > 0 ? presentValueSupply(baseSupplyIndex_, unsigned104(principal)) : 0;
-    }
-
-    /**
-     * @notice Query the current negative base balance of an account or zero
-     * @dev Note: uses updated interest indices to calculate
-     * @param account The account whose balance to query
-     * @return The present day base balance magnitude of the account, if negative
-     */
-    function borrowBalanceOf(address account) override public view returns (uint256) {
-        (, uint64 baseBorrowIndex_) = accruedInterestIndices(getNowInternal() - lastAccrualTime);
-        int104 principal = agentBasic[account].principal;
-        return principal < 0 ? presentValueBorrow(baseBorrowIndex_, unsigned104(-principal)) : 0;
-    }
-
-    /**
-     * @notice Query the current negative base balance of an account or zero
-     * @dev Note: uses protocol fee to calculate
-     * @param _account The account whose balance to query
-     * @return The present day base balance magnitude of the account + protocol fee, if negative
-     */
-    function debtAfterProtocolFeeAndDiscount(address _account) override public view returns (uint) {
-        return _debtAfterProtocolFeeAndDiscount(borrowBalanceOf(_account), _account);
-    }
-
-    function debtAfterProtocolFeeAndDiscount(uint _debt, address _account) override public view returns (uint) {
-        return _debtAfterProtocolFeeAndDiscount(_debt, _account);
-    }
-
-    /**
-     * @notice Get collateral asset info
-     * @return The collateral info object
-     */
-    function getCollateralInfo() override public view returns (CollateralInfo memory) {
-        return CollateralInfo({
-            asset: collateralConfig.asset,
-            priceFeed: collateralConfig.priceFeed,
-            scale: uint64(10 ** collateralConfig.decimals),
-            borrowCollateralFactor: collateralConfig.borrowCollateralFactor,
-            liquidateCollateralFactor: collateralConfig.liquidateCollateralFactor,
-            liquidationFactor: collateralConfig.liquidationFactor,
-            supplyCap: collateralConfig.supplyCap
-         });
-    }
-
-    /**
-     * @dev Note: Does not accrue interest first
-     * @param utilization The utilization to check the supply rate for
-     * @return The per second supply rate at `utilization`
-     */
-    function getSupplyRate(uint utilization) override public view returns (uint64) {
-        if (utilization <= supplyKink) {
-            // interestRateBase + interestRateSlopeLow * utilization
-            return safe64(supplyPerSecondInterestRateBase + mulFactor(supplyPerSecondInterestRateSlopeLow, utilization));
-        } else {
-            // interestRateBase + interestRateSlopeLow * kink + interestRateSlopeHigh * (utilization - kink)
-            return safe64(supplyPerSecondInterestRateBase + mulFactor(supplyPerSecondInterestRateSlopeLow, supplyKink) + mulFactor(supplyPerSecondInterestRateSlopeHigh, (utilization - supplyKink)));
-        }
-    }
-
-    /**
-     * @dev Note: Does not accrue interest first
-     * @param utilization The utilization to check the borrow rate for
-     * @return The per second borrow rate at `utilization`
-     */
-    function getBorrowRate(uint utilization) override public view returns (uint64) {
-        if (utilization <= borrowKink) {
-            // interestRateBase + interestRateSlopeLow * utilization
-            return safe64(borrowPerSecondInterestRateBase + mulFactor(borrowPerSecondInterestRateSlopeLow, utilization));
-        } else {
-            // interestRateBase + interestRateSlopeLow * kink + interestRateSlopeHigh * (utilization - kink)
-            return safe64(borrowPerSecondInterestRateBase + mulFactor(borrowPerSecondInterestRateSlopeLow, borrowKink) + mulFactor(borrowPerSecondInterestRateSlopeHigh, (utilization - borrowKink)));
-        }
-    }
-
-    /**
-     * @dev Note: Does not accrue interest first
-     * @return The utilization rate of the base asset
-     */
-    function getUtilization() override public view returns (uint) {
-        uint totalSupply_ = presentValueSupply(baseSupplyIndex, totalSupplyBase);
-        uint totalBorrow_ = presentValueBorrow(baseBorrowIndex, totalBorrowBase);
-
-        console.log('\n->getUtilization()=>');
-        console.log('totalSupply_:', totalSupply_ / 1e6);
-        console.log('totalBorrow_:', totalBorrow_ / 1e6);
-        console.log('\n');
-
-        if (totalSupply_ == 0) {
-            return 0;
-        } else {
-            return totalBorrow_ * FACTOR_SCALE / totalSupply_;
-        }
-    }
-
-    /**
-     * @dev Calculate agent reputation score multiplier.
-     * @param _isLender Whether the agent is a lender or borrower.
-     */
-    function calculateRepScoreMultiplier(bool _isLender) override public view returns (uint multiplier) {
-        console.log('\n->calculateRepScoreMultiplier()=>');
-
-        // utilizationRate = totalBorrowed / totalSupplied;
-        // utilizationRate scaling factor is 1e18 
-        uint utilizationRate = getUtilization();
-        console.log('utilizationRate:', utilizationRate);
-        console.log('_isLender:', _isLender);
-
-        // 1x when utilization rate is 0
-        if (utilizationRate == 0) return FACTOR_SCALE;
-
-        uint kink;
-
-        if (_isLender) {
-            kink = supplyKink;
-        } else {
-            kink = borrowKink;
-        }
-
-        if (utilizationRate <= kink) {
-
-            // utilizationRatio = utilizationRate / OPTIMAL_UTILIZATION_RATE;
-            uint utilizationRatio = (utilizationRate * FACTOR_SCALE) / kink;
-            multiplier = utilizationRatio;  // up-to 1x; when utilization rate <= optimal utilization rate;
-        } else {
-
-            // excessUtilization = utilizationRate - OPTIMAL_UTILIZATION_RATE;
-            uint excessUtilizationRate = utilizationRate - kink;
-
-            // maxExcessUtilization = 1 - OPTIMAL_UTILIZATION_RATE;
-            uint maxExcessUtilizationRate = FACTOR_SCALE - kink;
-
-            // excessUtilizationRatio = excessUtilization / maxExcessUtilization;
-            // multiply by `FACTOR_SCALE` to maintain precision 
-            uint excessUtilizationRatio = (excessUtilizationRate * FACTOR_SCALE) / maxExcessUtilizationRate;
-            uint excessMultiplier = excessUtilizationRatio * 2; // up-to 2x; when utilization rate > optimal utilization rate;
-
-            // multiplier = 1x + excessMultiplier; 
-            multiplier = FACTOR_SCALE + excessMultiplier;
-
-            console.log('excessUtilizationRate:', excessUtilizationRate);
-            console.log('maxExcessUtilizationRate:', maxExcessUtilizationRate);
-            console.log('excessUtilizationRatio:', excessUtilizationRatio);
-            console.log('excessMultiplier:', excessMultiplier);
-        }
-        console.log('multiplier:', multiplier);
-    }
-
-    /**
-     * @notice Get the current price from a feed
-     * @param priceFeed The address of a price feed
-     * @return The price, scaled by `PRICE_SCALE`
-     */
-    function getPrice(address priceFeed) override public view returns (uint256) {
-        (, int price, , , ) = IPriceFeed(priceFeed).latestRoundData();
-        if (price <= 0) revert BadPrice();
-        return uint256(price);
-    }
-
-    /**
-     * @notice Gets the total balance of protocol collateral reserve for a collateral
-     * @dev Note: Reverts if collateral reserve are somehow negative, which should not be possible
-     */
-    function getCollateralReserves() override public view returns (uint) {
-        return IERC20NonStandard(collateralConfig.asset).balanceOf(address(this)) - totalCollateralSupply;
-    }
-
-    /**
-     * @notice Gets the total amount of protocol reserves of the base asset
-     */
-    function getReserves() override public view returns (int) {
-        (uint64 baseSupplyIndex_, uint64 baseBorrowIndex_) = accruedInterestIndices(getNowInternal() - lastAccrualTime);
-        uint balance = IERC20NonStandard(baseToken).balanceOf(address(this));
-        uint totalSupply_ = presentValueSupply(baseSupplyIndex_, totalSupplyBase);
-        uint totalBorrow_ = presentValueBorrow(baseBorrowIndex_, totalBorrowBase);
-        return signed256(balance) - signed256(totalSupply_) + signed256(totalBorrow_);
-    }
-
-    /**
-     * @notice Check whether an account has enough collateral to borrow
-     * @param account The address to check
-     * @return Whether the account is minimally collateralized enough to borrow
-     */
-    function isBorrowCollateralized(address account) override public view returns (bool) {
-        console.log('\n->isBorrowCollateralized()=>');
-        
-        int104 principal = agentBasic[account].principal;
-
-        if (principal >= 0) {
-            return true;
-        }
-
-        int liquidity = signedMulPrice(     //@audit base token decimals, price decimals, baseScale all should have equal value
-            presentValue(principal),
-            getPrice(baseTokenPriceFeed),
-            uint64(baseScale)
-        );
-
-        console.log('principal:', principal / 1e6);
-        console.log('presentValue(principal):', presentValue(principal) / 1e6);
-        console.log('base token scaling factor:', baseScale);
-        console.log('base token price:', getPrice(baseTokenPriceFeed) / 1e6);
-        console.log('borrower liquidity(upscaled):', liquidity);
-
-        if (liquidity >= 0) {
-            return true;
-        }
-
-        CollateralInfo memory collateralInfo = getCollateralInfo();
-        uint newAmount = mulPrice(     //@audit collateral decimals, price decimals, collateralScale all should have equal value
-            agentCollateralSupply[account],
-            getPrice(collateralInfo.priceFeed),
-            collateralInfo.scale
-        );
-        liquidity += signed256(mulFactor(
-            newAmount,
-            collateralInfo.borrowCollateralFactor
-        ));
-
-        console.log('Collateral scaling factor:', collateralInfo.scale);
-        console.log('Collateral balance:', agentCollateralSupply[account] / collateralInfo.scale);
-        console.log('Collateral price(upscaled):', getPrice(collateralInfo.priceFeed));
-        console.log('Collateral newAmount(liquidity in USD):', newAmount / collateralInfo.scale);
-        console.log('Collateral borrowCollateralFactor(upscaled):', collateralInfo.borrowCollateralFactor);
-        console.log('Collateral liquidity(upscaled):', signed256(mulFactor(
-            newAmount,
-            collateralInfo.borrowCollateralFactor
-        )));
-
-        console.log('borrower new liquidity(upscaled):', liquidity);
-
-        return liquidity >= 0;
-    }
-
-    /**
-     * @notice Check whether an account has enough collateral to not be liquidated
-     * @param account The address to check
-     * @return Whether the account is minimally collateralized enough to not be liquidated
-     */
-    function isLiquidatable(address account) override public view returns (bool) {
-        console.log('\n->isAccountLiquidatable()=>');
-        int104 principal = agentBasic[account].principal;
-
-        if (principal >= 0) {
-            return false;
-        }
-        int liquidity = signedMulPrice(
-            presentValue(principal),
-            getPrice(baseTokenPriceFeed),
-            uint64(baseScale)
-        );
-
-        console.log('borrower liquidity(upscaled):', liquidity);
-
-        if (liquidity >= 0) {
-            return false;
-        }
-
-        CollateralInfo memory asset = getCollateralInfo();
-        uint newAmount = mulPrice(
-            agentCollateralSupply[account],
-            getPrice(asset.priceFeed),
-            asset.scale
-        );
-        liquidity += signed256(mulFactor(
-            newAmount,
-            asset.liquidateCollateralFactor
-        ));
-
-        console.log('borrower new liquidity(upscaled):', liquidity);
-
-        return liquidity < 0;
-    }
-
-    /**
-     * @dev The change in principal broken into withdraw and borrow amounts
-     */
-    function withdrawAndBorrowAmount(int104 oldPrincipal, int104 newPrincipal) internal pure returns (uint104, uint104) {
-        // If the new principal is greater than the old principal, then no amount has been withdrawn or borrowed
-        if (newPrincipal > oldPrincipal) return (0, 0);
-
-        if (newPrincipal >= 0) {
-            return (uint104(oldPrincipal - newPrincipal), 0);
-        } else if (oldPrincipal <= 0) {
-            return (0, uint104(oldPrincipal - newPrincipal));
-        } else {
-            return (uint104(oldPrincipal), uint104(-newPrincipal));
-        }
-    }
-
-    /**
-     * @return Whether or not supply actions are paused
-     */
-    function isSupplyPaused() override public view returns (bool) {
-        return toBool(pauseFlags & (uint8(1) << PAUSE_SUPPLY_OFFSET));
-    }
-
-    /**
-     * @return Whether or not transfer actions are paused
-     */
-    function isTransferPaused() override public view returns (bool) {
-        return toBool(pauseFlags & (uint8(1) << PAUSE_TRANSFER_OFFSET));
-    }
-
-    /**
-     * @return Whether or not withdraw actions are paused
-     */
-    function isWithdrawPaused() override public view returns (bool) {
-        return toBool(pauseFlags & (uint8(1) << PAUSE_WITHDRAW_OFFSET));
-    }
-
-    /**
-     * @return Whether or not absorb actions are paused
-     */
-    function isAbsorbPaused() override public view returns (bool) {
-        return toBool(pauseFlags & (uint8(1) << PAUSE_ABSORB_OFFSET));
-    }
-
-    /**
-     * @return Whether or not buy actions are paused
-     */
-    function isBuyPaused() override public view returns (bool) {
-        return toBool(pauseFlags & (uint8(1) << PAUSE_BUY_OFFSET));
     }
 
     /**
@@ -1618,22 +1272,577 @@ contract Comet is CometMainInterface {
     }
 
     /**
-     * @notice Gets the quote for a collateral asset in exchange for an amount of base asset
-     * @param asset The collateral asset to get the quote for
-     * @param baseAmount The amount of the base asset to get the quote for
-     * @return The quote in terms of the collateral asset
+     * @dev Calculates agent's accrued reputation score.
+     * @param _agent The agent whose reputation score to query
+     * @return agentRepScore Agent's accrued reputation score & last accrual time
+     *
+     * @notice Note: It calculates agent's accrued reputation score & last accrual time but it doesn't persist the data.
+     **/
+    function calculateAgentRepScore(address _agent) internal view returns (AgentRepScore memory agentRepScore) {
+        agentRepScore = agentsReputationScores[_agent];
+        uint elapsedTime;
+        if (agentRepScore.lastScoreUpdatedAt > 0) {
+            elapsedTime = getNowInternal() - agentRepScore.lastScoreUpdatedAt;
+        }
+
+        // repScore = (assetRatio * scoreMultiplier * elapsedTime) / YEAR; 
+        // scoreMultiplier scaling factor is 1e18 
+        // baseSupplyOrBorrowRatio scaling factor is 1e18 
+        uint repScore = (agentRepScore.baseSupplyOrBorrowRatio * agentRepScore.scoreMultiplier * elapsedTime) / SECONDS_PER_YEAR;
+
+        // divide by `FACTOR_SCALE` to avoid excessive scaling
+        repScore = repScore / FACTOR_SCALE;
+
+        agentRepScore.score += repScore;
+        agentRepScore.lastScoreUpdatedAt = getNowInternal();
+    }
+
+    /**
+     * @dev Calculate accrued interest indices for base token supply and borrows
+     **/
+    function accruedInterestIndices(uint timeElapsed) internal view returns (uint64, uint64) {
+        uint64 baseSupplyIndex_ = baseSupplyIndex;
+        uint64 baseBorrowIndex_ = baseBorrowIndex;
+        
+        if (timeElapsed > 0) {
+            uint utilization = getUtilization();
+            uint supplyRate = getSupplyRate(utilization);
+            uint borrowRate = getBorrowRate(utilization);
+            baseSupplyIndex_ += safe64(mulFactor(baseSupplyIndex_, supplyRate * timeElapsed));
+            baseBorrowIndex_ += safe64(mulFactor(baseBorrowIndex_, borrowRate * timeElapsed));
+        }
+
+        return (baseSupplyIndex_, baseBorrowIndex_);
+    }
+
+    /**
+     * @dev The change in principal broken into repay and supply amounts
      */
-    function quoteCollateral(address asset, uint baseAmount) override public view returns (uint) {
+    function repayAndSupplyAmount(int104 oldPrincipal, int104 newPrincipal) internal pure returns (uint104, uint104) {
+        // If the new principal is less than the old principal, then no amount has been repaid or supplied
+        // in case 0 base token has been supplied for an existing borrower 
+        if (newPrincipal < oldPrincipal) return (0, 0);
+
+        if (newPrincipal <= 0) {
+            return (uint104(newPrincipal - oldPrincipal), 0);
+        } else if (oldPrincipal >= 0) {
+            return (0, uint104(newPrincipal - oldPrincipal));
+        } else {
+            return (uint104(-oldPrincipal), uint104(newPrincipal));
+        }
+    }
+
+    /**
+     * @dev The change in principal broken into withdraw and borrow amounts
+     */
+    function withdrawAndBorrowAmount(int104 oldPrincipal, int104 newPrincipal) internal pure returns (uint104, uint104) {
+        // If the new principal is greater than the old principal, then no amount has been withdrawn or borrowed
+        if (newPrincipal > oldPrincipal) return (0, 0);
+
+        if (newPrincipal >= 0) {
+            return (uint104(oldPrincipal - newPrincipal), 0);
+        } else if (oldPrincipal <= 0) {
+            return (0, uint104(oldPrincipal - newPrincipal));
+        } else {
+            return (uint104(oldPrincipal), uint104(-newPrincipal));
+        }
+    }
+
+    function _calculateProtocolFeeAfterDiscount(uint _totalDebtWithInterest, address _agent) internal view returns (uint totalFee) {
+        (uint score,) = getAgentReputationScore(_agent);
+        if (score > FACTOR_SCALE) {
+            // max score is 1 during discount calculation
+            score = FACTOR_SCALE;
+        }
+
+        // divide by `FACTOR_SCALE` to avoid excessive precision 
+        // totalFee scaling factor is base token's decimals 
+        totalFee = (_totalDebtWithInterest * protocolFeeInPct) / FACTOR_SCALE;
+
+        // divide by `FACTOR_SCALE` to avoid excessive precision 
+        uint discount = (totalFee * score * maxDiscountInPct) / FACTOR_SCALE / FACTOR_SCALE;
+
+        totalFee -= discount;
+    }
+
+    function _debtAfterProtocolFeeAndDiscount(uint _totalDebtWithInterest, address _agent) internal view returns (uint totalDebt) {
+        totalDebt = _totalDebtWithInterest + _calculateProtocolFeeAfterDiscount(_totalDebtWithInterest, _agent);
+    }
+
+    /********************************************* Public READ-ONLY FUNCTIONS *********************************************/
+
+    /**
+     * @dev Get the total number of base tokens in circulation.
+     * @return Total base tokens supplied to protocol (with accrued interest)
+     *
+     * @notice 
+     * - Note: uses updated interest indices to calculate total protocol supply
+     * - totalProtocolSupply = totalSupplyBase + accruedInterest;
+     **/
+    function totalSupply() override external view returns (uint) {
+        (uint64 baseSupplyIndex_, ) = accruedInterestIndices(getNowInternal() - lastAccrualTime);
+        return presentValueSupply(baseSupplyIndex_, totalSupplyBase);
+    }
+
+    /**
+     * @dev Get the total amount of debt.
+     * @return Total base tokens borrowed from protocol (with accrued interest)
+     *
+     * @notice
+     * - Note: uses updated interest indices to calculate total protocol debt
+     * - totalProtocolBorrow = totalBorrowBase + accruedInterest;
+     **/
+    function totalBorrow() override external view returns (uint) {
+        (, uint64 baseBorrowIndex_) = accruedInterestIndices(getNowInternal() - lastAccrualTime);
+        return presentValueBorrow(baseBorrowIndex_, totalBorrowBase);
+    }
+
+    /**
+     * @dev Query the current positive base balance of an agent(i.e. total base token supplied by agent), 0 if negative.
+     * @param _agent The agent whose balance to query
+     * @return The present day base balance magnitude of the agent, if positive (0 if negative).
+     *
+     * @notice 
+     * - Note: uses updated interest indices to calculate total agent supply
+     * - totalAgentSupply = totalPrincipalSupplied + accruedInterest;
+     */
+    function balanceOf(address _agent) override public view returns (uint) {
+        (uint64 baseSupplyIndex_, ) = accruedInterestIndices(getNowInternal() - lastAccrualTime);
+        int104 principal = agentBasic[_agent].principal;
+
+        return principal > 0 ? presentValueSupply(baseSupplyIndex_, unsigned104(principal)) : 0;
+    }
+
+    /**
+     * @dev Query the current negative base balance of an agent(i.e. total base token borrowed by agent), 0 if positive.
+     * @param _agent The agent whose balance to query
+     * @return The present day base balance magnitude of the agent, if negative (0 if positive).
+     *
+     * @notice 
+     * - Note: uses updated interest indices to calculate total agent debt
+     * - totalAgentBorrow = totalPrincipalBorrowed + accruedInterest;
+     */
+    function borrowBalanceOf(address _agent) override public view returns (uint256) {
+        (, uint64 baseBorrowIndex_) = accruedInterestIndices(getNowInternal() - lastAccrualTime);
+        int104 principal = agentBasic[_agent].principal;
+
+        return principal < 0 ? presentValueBorrow(baseBorrowIndex_, unsigned104(-principal)) : 0;
+    }
+
+    /**
+     * @dev Query agent's total repay amount of base token including protocol fee after reputation-based discount, if debt is positive (0 if negative).
+     * @param _agent The agent whose repay debt balance to query
+     * @return The present day base balance magnitude of the agent + protocol fee - discount, if debt is positive (0 if negative).
+     *
+     * @notice 
+     * - Note: uses updated interest indices to calculate total agent debt
+     * - Note: includes protocol fee to calculate total debt repay amount
+     * - Note: applies discount based on agent's reputation score to reduce total debt repay amount
+     * - totalAgentDebtToRepay = totalPrincipalBorrowed + accruedInterest + protocolFee - discount;
+     */
+    function debtAfterProtocolFeeAndDiscount(address _agent) override public view returns (uint) {
+        return _debtAfterProtocolFeeAndDiscount(borrowBalanceOf(_agent), _agent);
+    }
+
+    /**
+     * @dev Query agent's partial repay amount of base token for a specific debt amount including protocol fee after reputation-based discount.
+     * @param _debt A specific debt amount which will be used to calculate total repay amount
+     * @param _agent The agent whose repay amount to query
+     * @return The present day base balance magnitude of the agent + protocol fee - discount.
+     *
+     * @notice 
+     * - Note: assumes agent's `_debt` was already calculated using updated interest indices
+     * - Note: includes protocol fee to calculate total repay amount
+     * - Note: applies discount based on agent's reputation score to reduce total repay amount
+     * - totalAgentDebtToRepay = debtWithAccruedInterest + protocolFee - discount;
+     */
+    function debtAfterProtocolFeeAndDiscount(uint _debt, address _agent) override public view returns (uint) {
+        return _debtAfterProtocolFeeAndDiscount(_debt, _agent);
+    }
+
+    /**
+     * @dev Calculates agent reputation score multiplier at current utilization rate.
+     * @param _isLender Whether the agent is a lender or a borrower.
+     * @return scoreMultiplier Agent's reputation score multiplier based on utilization current utilization rate and position type.
+     *
+     * @notice 
+     * - scoreMultiplier is 1x when utilization rate is 0
+     * - scoreMultiplier is up-to 1x when utilization rate <= optimal utilization rate;
+     * - scoreMultiplier is up-to 3x when utilization rate > optimal utilization rate;
+     */
+    function calculateRepScoreMultiplier(bool _isLender) override public view returns (uint scoreMultiplier) {
+        // utilizationRate = totalBorrowed / totalSupplied;
+        // utilizationRate scaling factor: 1e18
+        uint utilizationRate = getUtilization();
+
+        // 1x when utilization rate is 0
+        if (utilizationRate == 0) return FACTOR_SCALE;
+
+        uint kink;
+
+        if (_isLender) {
+            kink = supplyKink;
+        } else {
+            kink = borrowKink;
+        }
+
+        if (utilizationRate <= kink) {
+
+            // utilizationRatio = utilizationRate / OPTIMAL_UTILIZATION_RATE;
+            uint utilizationRatio = (utilizationRate * FACTOR_SCALE) / kink;
+            scoreMultiplier = utilizationRatio;  // up-to 1x; when utilization rate <= optimal utilization rate;
+        } else {
+
+            // excessUtilization = utilizationRate - OPTIMAL_UTILIZATION_RATE;
+            uint excessUtilizationRate = utilizationRate - kink;
+
+            // maxExcessUtilization = 1 - OPTIMAL_UTILIZATION_RATE;
+            uint maxExcessUtilizationRate = FACTOR_SCALE - kink;
+
+            // excessUtilizationRatio = excessUtilization / maxExcessUtilization;
+            // multiply by `FACTOR_SCALE` to maintain precision 
+            uint excessUtilizationRatio = (excessUtilizationRate * FACTOR_SCALE) / maxExcessUtilizationRate;
+            uint excessMultiplier = excessUtilizationRatio * 2; // up-to 2x
+
+            // scoreMultiplier = 1x + excessMultiplier; 
+            scoreMultiplier = FACTOR_SCALE + excessMultiplier;  // up-to 3x; when utilization rate > optimal utilization rate;
+        }
+    }
+
+    /**
+     * @dev Get agent's accrued reputation score.
+     * @param _agent The agent whose reputation score to query
+     * @return score Agent's accrued reputation score
+     * @return scoreLastUpdatedAt Score last accrual time
+     **/
+    function getAgentReputationScore(address _agent) public view returns (uint score, uint scoreLastUpdatedAt) {
+        AgentRepScore memory agentRepScore = calculateAgentRepScore(_agent);
+
+        score = agentRepScore.score;
+        scoreLastUpdatedAt = agentRepScore.lastScoreUpdatedAt;
+    }
+
+    /**
+     * @dev Get agent's current reputation score config.
+     * @param _agent The agent whose reputation score config to query
+     * @return scoreMultiplier Agent's reputation score multiplier
+     * @return baseSupplyOrBorrowRatio Agent's base token supply ratio or borrow ratio 
+     **/
+    function getAgentReputationConfig(address _agent) public view returns (uint scoreMultiplier, uint baseSupplyOrBorrowRatio) {
+        scoreMultiplier = agentsReputationScores[_agent].scoreMultiplier;
+        baseSupplyOrBorrowRatio = agentsReputationScores[_agent].baseSupplyOrBorrowRatio;
+    }
+
+    /**
+     * @dev Get base token utilization rate
+     * @return The utilization rate of the base asset
+     *
+     * @notice 
+     * - Note: Does not accrue interest first
+     * - returns 0 if total base token supply == 0
+     * - utilization rate scaling factor: 1e18
+     * - utilizationRate = totalBorrowed / totalSupplied;
+     * - multiplied by `FACTOR_SCALE` to maintain a common precision
+     */
+    function getUtilization() override public view returns (uint) {
+        uint totalSupply_ = presentValueSupply(baseSupplyIndex, totalSupplyBase);
+        uint totalBorrow_ = presentValueBorrow(baseBorrowIndex, totalBorrowBase);
+
+        if (totalSupply_ == 0) {
+            return 0;
+        } else {
+            return totalBorrow_ * FACTOR_SCALE / totalSupply_;
+        }
+    }
+
+    /**
+     * @dev Get the per second supply rate at current `utilization`.
+     * @param _utilization The utilization to check the supply rate for
+     * @return The per second supply rate at current `utilization`
+     *
+     * @notice 
+     * - Note: Does not accrue interest first
+     */
+    function getSupplyRate(uint _utilization) override public view returns (uint64) {
+        if (_utilization <= supplyKink) {
+            // interestRateBase + interestRateSlopeLow * _utilization
+            return safe64(supplyPerSecondInterestRateBase + mulFactor(supplyPerSecondInterestRateSlopeLow, _utilization));
+        } else {
+            // interestRateBase + interestRateSlopeLow * kink + interestRateSlopeHigh * (_utilization - kink)
+            return safe64(supplyPerSecondInterestRateBase + mulFactor(supplyPerSecondInterestRateSlopeLow, supplyKink) + mulFactor(supplyPerSecondInterestRateSlopeHigh, (_utilization - supplyKink)));
+        }
+    }
+
+    /**
+     * @dev Get the per second borrow rate at current `utilization`.
+     * @param _utilization The utilization to check the borrow rate for
+     * @return The per second borrow rate at current `utilization`
+     *
+     * @notice 
+     * - Note: Does not accrue interest first
+     */
+    function getBorrowRate(uint _utilization) override public view returns (uint64) {
+        if (_utilization <= borrowKink) {
+            // interestRateBase + interestRateSlopeLow * _utilization
+            return safe64(borrowPerSecondInterestRateBase + mulFactor(borrowPerSecondInterestRateSlopeLow, _utilization));
+        } else {
+            // interestRateBase + interestRateSlopeLow * kink + interestRateSlopeHigh * (_utilization - kink)
+            return safe64(borrowPerSecondInterestRateBase + mulFactor(borrowPerSecondInterestRateSlopeLow, borrowKink) + mulFactor(borrowPerSecondInterestRateSlopeHigh, (_utilization - borrowKink)));
+        }
+    }
+
+    /**
+     * @dev Check whether an agent has enough collateral to borrow.
+     * @param _agent The agent address to check
+     * @return Whether the agent has sufficient collateral to borrow
+     */
+    function isBorrowCollateralized(address _agent) override public view returns (bool) {
+        int104 principal = agentBasic[_agent].principal;
+
+        if (principal >= 0) {
+            return true;
+        }
+
+        // liquidity scaling factor: 1e8
+        int liquidity = signedMulPrice(
+            presentValue(principal),
+            getPrice(baseTokenPriceFeed),
+            uint64(baseScale)
+        );
+
+        if (liquidity >= 0) {
+            return true;
+        }
+
+        CollateralInfo memory collateralInfo = getCollateralInfo();
+
+        // newAmount scaling factor: 1e8
+        uint newAmount = mulPrice(
+            agentCollateralSupply[_agent],
+            getPrice(collateralInfo.priceFeed),
+            collateralInfo.scale
+        );
+
+        // liquidity maintains 1e8 scaling factor
+        liquidity += signed256(mulFactor(
+            newAmount,
+            collateralInfo.borrowCollateralFactor
+        ));
+
+        return liquidity >= 0;
+    }
+
+    /**
+     * @notice Check whether an agent's position is undercollateralized and can be liquidated.
+     * @param _agent The agent address to check
+     * @return Whether the agent's position is undercollateralized and can be liquidated.
+     */
+    function isLiquidatable(address _agent) override public view returns (bool) {
+        int104 principal = agentBasic[_agent].principal;
+
+        if (principal >= 0) {
+            return false;
+        }
+
+        // liquidity scaling factor: 1e8
+        int liquidity = signedMulPrice(
+            presentValue(principal),
+            getPrice(baseTokenPriceFeed),
+            uint64(baseScale)
+        );
+
+        if (liquidity >= 0) {
+            return false;
+        }
+
+        CollateralInfo memory asset = getCollateralInfo();
+
+        // newAmount scaling factor: 1e8
+        uint newAmount = mulPrice(
+            agentCollateralSupply[_agent],
+            getPrice(asset.priceFeed),
+            asset.scale
+        );
+
+        // liquidity maintains 1e8 scaling factor
+        liquidity += signed256(mulFactor(
+            newAmount,
+            asset.liquidateCollateralFactor
+        ));
+
+        return liquidity < 0;
+    }
+
+    /**
+     * @dev Query the total accrued base rewards for an agent.
+     * @param _agent The agent to query
+     * @return The accrued rewards, scaled by `BASE_ACCRUAL_SCALE`
+     */
+    function baseTrackingAccrued(address _agent) override external view returns (uint64) {
+        return agentBasic[_agent].baseTrackingAccrued;
+    }
+
+    /**
+     * @dev Get accrued interest indices for base token supply and borrows.
+     * @return Accrued baseSupplyIndex and baseBorrowIndex.
+     **/
+    function getAccruedInterestIndices() external view returns (uint64, uint64) {
+        return accruedInterestIndices(getNowInternal() - lastAccrualTime);
+    }
+
+    /**
+     * @dev Calculates the total amount of protocol reserves of the base token.
+     * @return The total amount of protocol reserves of the base token.
+     */
+    function getReserves() override public view returns (int) {
+        (uint64 baseSupplyIndex_, uint64 baseBorrowIndex_) = accruedInterestIndices(getNowInternal() - lastAccrualTime);
+        uint balance = IERC20NonStandard(baseToken).balanceOf(address(this));
+
+        uint totalSupply_ = presentValueSupply(baseSupplyIndex_, totalSupplyBase);
+        uint totalBorrow_ = presentValueBorrow(baseBorrowIndex_, totalBorrowBase);
+
+        return signed256(balance) - signed256(totalSupply_) + signed256(totalBorrow_);
+    }
+
+    /**
+     * @dev Gets the total balance of protocol collateral reserve for a collateral.
+     * @return Available collateral in protocol reserves
+     *
+     * @notice 
+     * - Note: Reverts if collateral reserve is somehow negative, which should not be possible
+     */
+    function getCollateralReserves() override public view returns (uint) {
+        return IERC20NonStandard(collateralConfig.asset).balanceOf(address(this)) - totalCollateralSupply;
+    }
+    
+    /**
+     * @dev Query the current collateral balance of an agent
+     * @param _agent The agent whose collateral balance to query
+     * @return The collateral balance of the agent
+     */
+    function collateralBalanceOf(address _agent) override external view returns (uint128) {
+        return agentCollateralSupply[_agent];
+    }
+
+    /**
+     * @dev Get complete collateral configuration information.
+     * @return The collateral config object
+     */
+    function getCollateralInfo() override public view returns (CollateralInfo memory) {
+        return CollateralInfo({
+            asset: collateralConfig.asset,
+            priceFeed: collateralConfig.priceFeed,
+            scale: uint64(10 ** collateralConfig.decimals),
+            borrowCollateralFactor: collateralConfig.borrowCollateralFactor,
+            liquidateCollateralFactor: collateralConfig.liquidateCollateralFactor,
+            liquidationFactor: collateralConfig.liquidationFactor,
+            supplyCap: collateralConfig.supplyCap
+         });
+    }
+
+    /**
+     * @dev Aggregate variables tracked for the entire market
+     * @return TotalsBasic struct
+     * @notice Used for protocol analytics, dashboard data display and Interest rate calculations
+     **/
+    function totalsBasic() public override view returns (TotalsBasic memory) {
+        return TotalsBasic({
+            baseSupplyIndex: baseSupplyIndex,
+            baseBorrowIndex: baseBorrowIndex,
+            trackingSupplyIndex: trackingSupplyIndex,
+            trackingBorrowIndex: trackingBorrowIndex,
+            totalSupplyBase: totalSupplyBase,
+            totalBorrowBase: totalBorrowBase,
+            lastAccrualTime: lastAccrualTime,
+            pauseFlags: pauseFlags
+        });
+    }
+
+    /**
+     * @dev Get the current price from a feed.
+     * @param _priceFeed The address of a price feed
+     * @return The price, scaled by `PRICE_SCALE`
+     */
+    function getPrice(address _priceFeed) override public view returns (uint) {
+        (, int price, , , ) = IPriceFeed(_priceFeed).latestRoundData();
+        if (price <= 0) revert BadPrice();
+
+        return uint(price);
+    }
+
+    /**
+     * @dev Get the quote for the collateral asset in exchange for an amount of base asset.
+     * @param baseAmount The amount of the base asset to get the quote for
+     * @return Collateral amount received for given base tokens.
+     */
+    function quoteCollateral(uint baseAmount) override public view returns (uint) {
         CollateralInfo memory assetInfo = getCollateralInfo();
         uint256 assetPrice = getPrice(assetInfo.priceFeed);
+
         // Store front discount is derived from the collateral asset's liquidationFactor and storeFrontPriceFactor
         // discount = storeFrontPriceFactor * (1e18 - liquidationFactor)
         uint256 discountFactor = mulFactor(storeFrontPriceFactor, FACTOR_SCALE - assetInfo.liquidationFactor);
         uint256 assetPriceDiscounted = mulFactor(assetPrice, FACTOR_SCALE - discountFactor);
         uint256 basePrice = getPrice(baseTokenPriceFeed);
+
         // # of collateral assets
         // = (TotalValueOfBaseAmount / DiscountedPriceOfCollateralAsset) * assetScale
         // = ((basePrice * baseAmount / baseScale) / assetPriceDiscounted) * assetScale
         return basePrice * baseAmount * assetInfo.scale / assetPriceDiscounted / baseScale;
     }
+
+    /**
+     * @dev Get the current allowance from `owner` for `spender`
+     * @param owner The address of the account which owns the tokens to be spent
+     * @param spender The address of the account which may transfer tokens
+     * @return Either type(uint256).max (spender is allowed) or 0 (spender is disallowed)
+     *
+     * @notice 
+     * - Note: this binary allowance is unlike most other ERC20 tokens
+     * - Note: this allowance allows spender to manage *all* the owner's assets
+     */
+    function allowance(address owner, address spender) override external view returns (uint) {
+        return hasPermission(owner, spender) ? type(uint256).max : 0;
+    }
+
+    /**
+     * @return Whether or not supply actions are paused
+     */
+    function isSupplyPaused() override public view returns (bool) {
+        return toBool(pauseFlags & (uint8(1) << PAUSE_SUPPLY_OFFSET));
+    }
+
+    /**
+     * @return Whether or not transfer actions are paused
+     */
+    function isTransferPaused() override public view returns (bool) {
+        return toBool(pauseFlags & (uint8(1) << PAUSE_TRANSFER_OFFSET));
+    }
+
+    /**
+     * @return Whether or not withdraw actions are paused
+     */
+    function isWithdrawPaused() override public view returns (bool) {
+        return toBool(pauseFlags & (uint8(1) << PAUSE_WITHDRAW_OFFSET));
+    }
+
+    /**
+     * @return Whether or not absorb actions are paused
+     */
+    function isAbsorbPaused() override public view returns (bool) {
+        return toBool(pauseFlags & (uint8(1) << PAUSE_ABSORB_OFFSET));
+    }
+
+    /**
+     * @return Whether or not buy actions are paused
+     */
+    function isBuyPaused() override public view returns (bool) {
+        return toBool(pauseFlags & (uint8(1) << PAUSE_BUY_OFFSET));
+    }
+
+    /** External getters for internal constants **/
+    function baseAccrualScale() override external pure returns (uint64) { return BASE_ACCRUAL_SCALE; }
+    function baseIndexScale() override external pure returns (uint64) { return BASE_INDEX_SCALE; }
+    function factorScale() override external pure returns (uint64) { return FACTOR_SCALE; }
+    function priceScale() override external pure returns (uint64) { return PRICE_SCALE; }
 }

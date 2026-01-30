@@ -6,10 +6,11 @@ import "forge-std/Test.sol";
 import {MockERC20} from "./mocks/MockERC20.sol";
 import {MockPriceFeed} from "./mocks/MockPriceFeed.sol";
 
-import "../../contracts/Comet.sol";
-import "../../contracts/CometConfiguration.sol";
-import "../../contracts/ERC-8004/IdentityRegistry.sol";
-import "../../contracts/pricefeeds/ScalingPriceFeed.sol";
+import {Comet} from "../../contracts/Comet.sol";
+import {CometConfiguration} from "../../contracts/CometConfiguration.sol";
+import {IdentityRegistry} from "../../contracts/ERC-8004/IdentityRegistry.sol";
+import {ScalingPriceFeed} from "../../contracts/pricefeeds/ScalingPriceFeed.sol";
+import {CometMainInterface} from "../../contracts/interfaces/CometMainInterface.sol";
 
 /*
 * @test: forge test --rpc-url http://127.0.0.1:8545 -vvvv --mc BaseSetup --mt 
@@ -56,6 +57,9 @@ abstract contract BaseSetup is Test {
     string public constant AGENT_NAME = "Halo Finance Autonomous Agent";
     string public constant AGENT_SYMBOL = "NEAR";
 
+    string name = "Test Comet Token";
+    string symbol = "TCT";
+
     struct AssetInternalBalances {
         int BASE;
         uint COLLATERAL;
@@ -91,6 +95,8 @@ abstract contract BaseSetup is Test {
         });
 
         CometConfiguration.Configuration memory config = CometConfiguration.Configuration({
+            name: name,
+            symbol: symbol,
             governor: governor,
             pauseGuardian: pauseGuardian,   
             identityRegistry: address(registry),
@@ -360,6 +366,9 @@ abstract contract BaseSetup is Test {
 
     // Test: Comet Contract Post Deployment Assertions
     function testInitialization() public view {
+        assertEq(comet.name(), name);
+        assertEq(comet.symbol(), symbol);
+
         assertEq(comet.governor(), governor);
         assertEq(comet.baseToken(), address(baseToken));
         assertEq(comet.baseTokenPriceFeed(), address(basePriceFeed));

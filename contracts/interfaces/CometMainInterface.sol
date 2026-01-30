@@ -38,6 +38,14 @@ abstract contract CometMainInterface is CometCore {
     error UnmatchedTokenWithdraw(address token);
     error SupplyCapExceeded(uint supplyCap, uint totalSupplied);
 
+    // copied from CometExtInterface.sol
+    error BadAmount();
+    error BadNonce();
+    error BadSignatory();
+    error InvalidValueS();
+    error InvalidValueV();
+    error SignatureExpired();
+
     event Supply(address indexed from, address indexed dst, uint amount);
     event Transfer(address indexed from, address indexed to, uint amount);
     event Withdraw(address indexed src, address indexed to, uint amount);
@@ -60,7 +68,12 @@ abstract contract CometMainInterface is CometCore {
 
     /// @notice Event emitted when reserves are withdrawn by the governor
     event WithdrawReserves(address indexed to, uint amount);
+
+    /// @notice Event emitted when protocol fee recipient address is updated by the governor
     event ProtocolFeeRecipientUpdated(address oldRecipient, address newRecipient);
+
+    /// @notice Event emitted whenever protocol fee is collected by the governor
+    event ProtocolFeeCollected(uint amount);
 
     function supply(address asset, uint amount) virtual external;
     function supplyTo(address dst, address asset, uint amount) virtual external;
@@ -83,22 +96,22 @@ abstract contract CometMainInterface is CometCore {
 
     function absorb(address absorber, address[] calldata accounts) virtual external;
     function buyCollateral(uint minAmount, uint baseAmount, address recipient) virtual external;
-    function quoteCollateral(address asset, uint baseAmount) virtual public view returns (uint);
+    function quoteCollateral(uint baseAmount) virtual public view returns (uint);
 
     function getCollateralInfo() virtual public view returns (CollateralInfo memory);
     function getCollateralReserves() virtual public view returns (uint);
     function getReserves() virtual public view returns (int);
     function getPrice(address priceFeed) virtual public view returns (uint);
 
-    function isBorrowCollateralized(address account) virtual public view returns (bool);
-    function isLiquidatable(address account) virtual public view returns (bool);
+    function isBorrowCollateralized(address agent) virtual public view returns (bool);
+    function isLiquidatable(address agent) virtual public view returns (bool);
 
     function totalSupply() virtual external view returns (uint256);
     function totalBorrow() virtual external view returns (uint256);
-    function balanceOf(address owner) virtual public view returns (uint256);
-    function borrowBalanceOf(address account) virtual public view returns (uint256);
-    function debtAfterProtocolFeeAndDiscount(address account) virtual public view returns (uint);
-    function debtAfterProtocolFeeAndDiscount(uint debt, address account) virtual public view returns (uint);
+    function balanceOf(address agent) virtual public view returns (uint256);
+    function borrowBalanceOf(address agent) virtual public view returns (uint256);
+    function debtAfterProtocolFeeAndDiscount(address agent) virtual public view returns (uint);
+    function debtAfterProtocolFeeAndDiscount(uint debt, address agent) virtual public view returns (uint);
 
     function pause(bool supplyPaused, bool transferPaused, bool withdrawPaused, bool absorbPaused, bool buyPaused) virtual external;
     function isSupplyPaused() virtual public view returns (bool);
@@ -107,7 +120,8 @@ abstract contract CometMainInterface is CometCore {
     function isAbsorbPaused() virtual public view returns (bool);
     function isBuyPaused() virtual public view returns (bool);
 
-    function accrueAccount(address account) virtual external;
+    function accrueAccount(address agent) virtual external;
+    function accrueAgentRepScore(address agent) virtual external;
     function getSupplyRate(uint utilization) virtual public view returns (uint64);
     function getBorrowRate(uint utilization) virtual public view returns (uint64);
     function getUtilization() virtual public view returns (uint);
@@ -157,4 +171,49 @@ abstract contract CometMainInterface is CometCore {
     function decimals() virtual external view returns (uint8);
 
     function initializeStorage() virtual external;
+
+    // copied from CometExtInterface.sol
+    function allow(address manager, bool isAllowed) virtual external;
+    function allowBySig(address owner, address manager, bool isAllowed, uint256 nonce, uint256 expiry, uint8 v, bytes32 r, bytes32 s) virtual external;
+    function collateralBalanceOf(address agent) virtual external view returns (uint128);
+    function baseTrackingAccrued(address agent) virtual external view returns (uint64);
+    function baseAccrualScale() virtual external view returns (uint64);
+    function baseIndexScale() virtual external view returns (uint64);
+    function factorScale() virtual external view returns (uint64);
+    function priceScale() virtual external view returns (uint64);
+    function totalsBasic() virtual external view returns (TotalsBasic memory);
+    function version() virtual external view returns (string memory);
+
+    /**
+      * ===== ERC20 interfaces =====
+      * Does not include the following functions/events, which are defined in `CometMainInterface` instead:
+      * - function decimals() virtual external view returns (uint8)
+      * - function totalSupply() virtual external view returns (uint256)
+      * - function transfer(address dst, uint amount) virtual external returns (bool)
+      * - function transferFrom(address src, address dst, uint amount) virtual external returns (bool)
+      * - function balanceOf(address owner) virtual external view returns (uint256)
+      * - event Transfer(address indexed from, address indexed to, uint256 amount)
+      */
+    function name() virtual external view returns (string memory);
+    function symbol() virtual external view returns (string memory);
+
+    /**
+      * @notice Approve `spender` to transfer up to `amount` from `src`
+      * @dev This will overwrite the approval amount for `spender`
+      *  and is subject to issues noted [here](https://eips.ethereum.org/EIPS/eip-20#approve)
+      * @param spender The address of the account which may transfer tokens
+      * @param amount The number of tokens that are approved (-1 means infinite)
+      * @return Whether or not the approval succeeded
+      */
+    function approve(address spender, uint256 amount) virtual external returns (bool);
+
+    /**
+      * @notice Get the current allowance from `owner` for `spender`
+      * @param owner The address of the account which owns the tokens to be spent
+      * @param spender The address of the account which may transfer tokens
+      * @return The number of tokens allowed to be spent (-1 means infinite)
+      */
+    function allowance(address owner, address spender) virtual external view returns (uint256);
+
+    event Approval(address indexed owner, address indexed spender, uint256 amount);
 }

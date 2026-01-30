@@ -8,4 +8,5 @@ error EmptyString();
 error NotAContract();
 error InvalidAmount();
 error NotEnoughBalance();
+error InsufficientAmount();
 error Unauthorized(address caller);

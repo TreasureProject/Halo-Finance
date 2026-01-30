@@ -7,6 +7,10 @@ pragma solidity ^0.8.20;
  */
 contract CometConfiguration {
     struct Configuration {
+        // copied from ExtConfiguration
+        string name;
+        string symbol;
+
         // =============== Core Protocol Addresseses ===============
         address governor;   // a Multi-sig wallet controlled by Halo governance.
         address pauseGuardian;  // a Security team address for rapid response, Can pause supply/withdraw/transfer/absorb/buy functions. 

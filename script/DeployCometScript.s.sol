@@ -20,6 +20,9 @@ contract DeployCometScript is Script {
     uint64 public constant BORROW_KINK = 0.8e18;  // 80%
 
     function run() external {
+        string memory name = "Test Comet Token";
+        string memory symbol = "TCT";
+
         address baseToken = vm.envAddress("BASE_TOKEN");
         address collateralToken = vm.envAddress("COLLATERAL");
         address identityRegistry = vm.envAddress("IDENTITY_REGISTRY");
@@ -51,6 +54,8 @@ contract DeployCometScript is Script {
         });
 
         CometConfiguration.Configuration memory config = CometConfiguration.Configuration({
+            name: name,
+            symbol: symbol,
             governor: governor,
             pauseGuardian: pauseGuardian,   
             identityRegistry: address(identityRegistry),

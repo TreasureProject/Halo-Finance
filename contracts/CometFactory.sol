@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.20;
 
+import "@openzeppelin/contracts/access/Ownable2Step.sol";
+
 import "./Comet.sol";
 import "./CometConfiguration.sol";
-import {Ownable, Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 
 contract CometFactory is CometConfiguration, Ownable2Step {
+    event NewMarketCreated(address base, address collateral, address market);
 
     /**
      * @dev Constructor to initialize the CometFactory contract
@@ -19,9 +21,21 @@ contract CometFactory is CometConfiguration, Ownable2Step {
         if (msg.sender != owner()) revert Unauthorized(msg.sender);
     }
 
-    function deployNewMarket(Configuration calldata config) external returns (address) {
+    /**
+     * @dev Deploys a new Comet money market instance.
+     * @param _config Complete market configuration
+     * @return market Address of newly deployed Comet contract
+     *
+     * @notice 
+     * - only the contract owner can call.
+     * - can be made permissionless by renouncing the contract ownership.
+     * 
+     * Emits a {NewMarketCreated} event.
+     */
+    function deployNewMarket(Configuration calldata _config) external returns (address market) {
         _requirePermission();
 
-        return address(new Comet(config));
+        market = address(new Comet(_config));
+        emit NewMarketCreated(_config.baseToken, _config.collateralConfig.asset, market);
     }
 }
