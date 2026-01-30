@@ -9,20 +9,18 @@ import {TestUSDCToken} from "../forge/test/mocks/USDC.sol";
     - export RPC_URL=<rpc_url>
     - export PRIVATE_KEY=<private_key>
     - export ETHERSCAN_API_KEY=<etherscan_api_key>
-    - forge script script/DeployUSDCScript.s.sol:DeployUSDCScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv
+    - forge script script/DeployUSDCScript.s.sol:DeployUSDCScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv --aws
 */
 
 contract DeployUSDCScript is Script {
     function run() external {
-        uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
-        address deployer = vm.addr(deployerPrivateKey);
+        vm.startBroadcast();
+        address deployer = vm.envAddress("DEPLOYER_ADDRESS");
 
         console2.log("=== USDC TOKEN DEPLOYMENT STARTED ===");
         console2.log("Deployer:", deployer);
         console2.log("Chain ID:", block.chainid);
         console2.log("");
-
-        vm.startBroadcast(deployerPrivateKey);
 
         TestUSDCToken usdcToken = new TestUSDCToken();
         usdcToken.mint(deployer, 10000e6);

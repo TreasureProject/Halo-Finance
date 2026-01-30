@@ -9,20 +9,18 @@ import {TestMagicToken} from "../forge/test/mocks/MAGIC.sol";
     - export RPC_URL=<rpc_url>
     - export PRIVATE_KEY=<private_key>
     - export ETHERSCAN_API_KEY=<etherscan_api_key>
-    - forge script script/DeployMagicScript.s.sol:DeployMagicScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv
+    - forge script script/DeployMagicScript.s.sol:DeployMagicScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv --aws
 */
 
 contract DeployMagicScript is Script {
     function run() external {
-        uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
-        address deployer = vm.addr(deployerPrivateKey);
+        vm.startBroadcast();
+        address deployer = vm.envAddress("DEPLOYER_ADDRESS");
 
         console2.log("=== MAGIC TOKEN DEPLOYMENT STARTED ===");
         console2.log("Deployer:", deployer);
         console2.log("Chain ID:", block.chainid);
         console2.log("");
-
-        vm.startBroadcast(deployerPrivateKey);
 
         TestMagicToken magicToken = new TestMagicToken();
         magicToken.mint(deployer, 10000e18);

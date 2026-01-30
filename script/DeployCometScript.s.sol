@@ -10,7 +10,7 @@ import "../contracts/CometConfiguration.sol";
 /*
 * @bash cmds: 
     - source .env
-    - forge script script/DeployCometScript.s.sol:DeployCometScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv
+    - forge script script/DeployCometScript.s.sol:DeployCometScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv --aws
 */
 
 contract DeployCometScript is Script {
@@ -32,15 +32,14 @@ contract DeployCometScript is Script {
         address pauseGuardian = vm.envAddress("PAUSE_GUARDIAN_ADDRESS");
         address protocolFeeRecipient = vm.envAddress("PROTOCOL_FEE_RECIPIENT");
 
-        uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
-        address deployer = vm.addr(deployerPrivateKey);
+        vm.startBroadcast();
+        address deployer = vm.envAddress("DEPLOYER_ADDRESS");
 
         console2.log("=== COMET DEPLOYMENT STARTED ===");
         console2.log("Deployer:", deployer);
         console2.log("Chain ID:", block.chainid);
         console2.log("");
 
-        vm.startBroadcast(deployerPrivateKey);
 
         // Setup Comet configuration
         CometConfiguration.CollateralConfig memory collateralConfig = CometConfiguration.CollateralConfig({
