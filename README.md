@@ -869,12 +869,12 @@ variables is to create a `.env` in the root directory of this repo.
 Required env variables:
 
 ```
-RPC_MAINNET=
-RPC_ARBITRUM=
-RPC_BASE=
-RPC_SEPOLIA=
+# It is your responsibility to ensure this matches the publicaddress corresponding with the AWS_KMS_KEY_ID.
+# Use `AWS_KMS_KEY_ID=... cast wallet address --aws` if in doubt.
+DEPLOYER_ADDRESS=
 
-PRIVATE_KEY=
+AWS_KMS_KEY_ID=
+
 RPC_URL=
 ETHERSCAN_API_KEY=
 
@@ -951,9 +951,9 @@ Set up the following env variables:
 
 ## Deploy contracts
 - `source .env`
-- `forge script script/DeployIdentityRegistryScript.s.sol:DeployIdentityRegistryScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv`
-- `forge script script/DeployCometScript.s.sol:DeployCometScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv`
-- `forge script script/DeployCometFactoryScript.s.sol:DeployCometFactoryScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv`
+- `forge script script/DeployIdentityRegistryScript.s.sol:DeployIdentityRegistryScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv --aws`
+- `forge script script/DeployCometScript.s.sol:DeployCometScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv --aws`
+- `forge script script/DeployCometFactoryScript.s.sol:DeployCometFactoryScript --rpc-url $RPC_URL --broadcast --verify --slow --via-ir --contracts script/ -vvvv --aws`
 
 <!-- ### Liquidation Bot
 
